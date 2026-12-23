@@ -1,0 +1,202 @@
+// Modo compartido: los datos viven en Supabase (plan gratuito) y se sincronizan en vivo
+// entre los miembros del hogar. Cada persona entra con su propio correo.
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+export function createSupabaseStore(url, publishableKey) {
+  const sb = createClient(url, publishableKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+  });
+  const listeners = new Set();
+  let user = null;
+  let channel = null;
+  const data = { household: null, members: [], items: [], stores: [], prices: [] };
+
+  const emit = (info) => listeners.forEach((fn) => fn(info));
+
+  const check = ({ data: rows, error }) => {
+    if (error) throw new Error(error.message);
+    return rows;
+  };
+
+  async function loadHousehold() {
+    const memberships = check(await sb.from('household_members').select('household_id').eq('user_id', user.id).limit(1));
+    if (!memberships.length) {
+      data.household = null;
+      return false;
+    }
+    const hid = memberships[0].household_id;
+    const [h, members, items, stores, prices] = await Promise.all([
+      sb.from('households').select('*').eq('id', hid).single(),
+      sb.from('household_members').select('*').eq('household_id', hid),
+      sb.from('items').select('*').eq('household_id', hid),
+      sb.from('stores').select('*').eq('household_id', hid),
+      sb.from('prices').select('*').eq('household_id', hid),
+    ]);
+    data.household = check(h);
+    data.members = check(members);
+    data.items = check(items);
+    data.stores = check(stores);
+    data.prices = check(prices);
+    subscribe(hid);
+    return true;
+  }
+
+  function subscribe(hid) {
+    if (channel) sb.removeChannel(channel);
+    channel = sb.channel('hogar-' + hid);
+    for (const table of ['items', 'prices', 'stores', 'household_members']) {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table, filter: 'household_id=eq.' + hid },
+        (payload) => applyChange(table, payload),
+      );
+    }
+    channel.subscribe();
+  }
+
+  function applyChange(table, payload) {
+    const key = table === 'household_members' ? 'members' : table;
+    const rowKey = (r) => (table === 'stores' ? r.chain : table === 'household_members' ? r.user_id : r.id);
+    const list = data[key];
+    if (payload.eventType === 'DELETE') {
+      const k = rowKey(payload.old);
+      data[key] = list.filter((r) => rowKey(r) !== k);
+    } else {
+      const row = payload.new;
+      const k = rowKey(row);
+      const i = list.findIndex((r) => rowKey(r) === k);
+      if (i === -1) list.push(row); else list[i] = row;
+    }
+    const by = payload.new && payload.new.updated_by;
+    const fromOther = Boolean(by && user && by !== user.id);
+    emit({ fromOther, table, row: payload.new || payload.old, eventType: payload.eventType });
+  }
+
+  const hid = () => data.household.id;
+
+  return {
+    mode: 'supabase',
+    async init() {
+      const { data: s } = await sb.auth.getSession();
+      user = s.session ? s.session.user : null;
+      sb.auth.onAuthStateChange((_event, session) => {
+        const was = user && user.id;
+        user = session ? session.user : null;
+        if ((user && user.id) !== was) emit({ authChanged: true });
+      });
+      if (!user) return { signedIn: false, hasHousehold: false };
+      return { signedIn: true, hasHousehold: await loadHousehold() };
+    },
+    onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    getState() {
+      return {
+        me: user ? { id: user.id, name: user.email } : null,
+        household: data.household,
+        members: data.members,
+        items: data.items,
+        stores: data.stores,
+        prices: data.prices,
+      };
+    },
+    // Entrada con correo y contraseña. Cada persona crea su propia cuenta desde la app.
+    // (Se usa contraseña porque en iPhone la app instalada no comparte sesión con Safari,
+    // así que un enlace de correo no la deja con la sesión abierta.)
+    async signIn(email, password) {
+      check(await sb.auth.signInWithPassword({ email, password }));
+      const { data: s } = await sb.auth.getSession();
+      user = s.session ? s.session.user : null;
+      return loadHousehold();
+    },
+    async signUp(email, password) {
+      const redirect = location.origin + location.pathname;
+      const res = check(await sb.auth.signUp({ email, password, options: { emailRedirectTo: redirect } }));
+      user = res && res.session ? res.session.user : null;
+      if (user) await loadHousehold();
+      return { needsConfirmation: !user };
+    },
+    async signOut() {
+      if (channel) sb.removeChannel(channel);
+      await sb.auth.signOut();
+      user = null;
+      data.household = null;
+    },
+    async reload() { return user ? loadHousehold() : false; },
+    async createHousehold(name, displayName) {
+      check(await sb.rpc('create_household', { p_name: name, p_display_name: displayName }));
+      await loadHousehold();
+      emit({});
+    },
+    async joinHousehold(code, displayName) {
+      check(await sb.rpc('join_household', { p_code: code.trim().toUpperCase(), p_display_name: displayName }));
+      await loadHousehold();
+      emit({});
+    },
+    async renameHousehold(name) {
+      check(await sb.from('households').update({ name }).eq('id', hid()));
+      data.household.name = name;
+      emit({});
+    },
+    async addItem(item) {
+      const rows = check(await sb.from('items').insert({ ...item, household_id: hid() }).select());
+      if (rows && rows[0] && !data.items.some((r) => r.id === rows[0].id)) data.items.push(rows[0]);
+      emit({});
+    },
+    async updateItem(id, patch) {
+      const rows = check(await sb.from('items').update(patch).eq('id', id).select());
+      if (rows && rows[0]) data.items = data.items.map((r) => (r.id === id ? rows[0] : r));
+      emit({});
+    },
+    async deleteItem(id) {
+      check(await sb.from('items').delete().eq('id', id));
+      data.items = data.items.filter((r) => r.id !== id);
+      data.prices = data.prices.filter((p) => p.item_id !== id);
+      emit({});
+    },
+    async setStores(chains) {
+      check(await sb.from('stores').delete().eq('household_id', hid()));
+      if (chains.length) check(await sb.from('stores').insert(chains.map((chain) => ({ household_id: hid(), chain }))));
+      data.stores = chains.map((chain) => ({ household_id: hid(), chain }));
+      emit({});
+    },
+    async setPrice(itemId, chain, price, regularPrice) {
+      if (price === null || price === '' || price === undefined) {
+        check(await sb.from('prices').delete().eq('item_id', itemId).eq('chain', chain));
+        data.prices = data.prices.filter((p) => !(p.item_id === itemId && p.chain === chain));
+      } else {
+        const row = {
+          household_id: hid(), item_id: itemId, chain, price: Math.round(Number(price)),
+          regular_price: regularPrice === '' || regularPrice == null ? null : Math.round(Number(regularPrice)),
+          source: 'manual',
+        };
+        const rows = check(await sb.from('prices').upsert(row, { onConflict: 'item_id,chain' }).select());
+        data.prices = data.prices.filter((p) => !(p.item_id === itemId && p.chain === chain)).concat(rows || []);
+      }
+      emit({});
+    },
+    async exportData() {
+      const { household, items, stores, prices } = data;
+      return JSON.stringify({ household, items, stores, prices }, null, 2);
+    },
+    // Importa productos y precios de un respaldo (por ejemplo, del modo local) a este hogar.
+    async importData(json) {
+      const src = JSON.parse(json);
+      if (!Array.isArray(src.items)) throw new Error('El archivo no es un respaldo de la despensa.');
+      const fields = ['name', 'section', 'category', 'emoji', 'level', 'min_level', 'quantity', 'min_quantity', 'unit', 'manual_list', 'note'];
+      for (const it of src.items) {
+        const row = { household_id: hid() };
+        for (const f of fields) if (it[f] !== undefined) row[f] = it[f];
+        const inserted = check(await sb.from('items').insert(row).select());
+        const newId = inserted[0].id;
+        for (const p of (src.prices || []).filter((x) => x.item_id === it.id)) {
+          check(await sb.from('prices').upsert({
+            household_id: hid(), item_id: newId, chain: p.chain, price: p.price,
+            regular_price: p.regular_price, source: p.source || 'manual',
+          }, { onConflict: 'item_id,chain' }));
+        }
+      }
+      await loadHousehold();
+      emit({});
+    },
+  };
+}

@@ -147,3 +147,6 @@ legend { font-size: 14px; color: var(--muted); }
 .price-edit input { min-width: 0; }
 .actions { justify-content: flex-end; }
 details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+
+/* El atributo hidden gana siempre, aunque la clase defina display */
+[hidden] { display: none !important; }

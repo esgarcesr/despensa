@@ -142,6 +142,11 @@ export function createSupabaseStore(url, publishableKey) {
       if (rows && rows[0] && !data.items.some((r) => r.id === rows[0].id)) data.items.push(rows[0]);
       emit({});
     },
+    async addItems(list) {
+      const rows = check(await sb.from('items').insert(list.map((item) => ({ ...item, household_id: hid() }))).select());
+      for (const r of rows || []) if (!data.items.some((x) => x.id === r.id)) data.items.push(r);
+      emit({});
+    },
     async updateItem(id, patch) {
       const rows = check(await sb.from('items').update(patch).eq('id', id).select());
       if (rows && rows[0]) data.items = data.items.map((r) => (r.id === id ? rows[0] : r));

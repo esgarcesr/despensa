@@ -58,6 +58,10 @@ export function createLocalStore() {
       state.items.push({ ...item, id: uid(), household_id: state.household.id, updated_by: me.id, updated_at: now() });
       save();
     },
+    async addItems(list) {
+      for (const item of list) state.items.push({ ...item, id: uid(), household_id: state.household.id, updated_by: me.id, updated_at: now() });
+      save();
+    },
     async updateItem(id, patch) {
       state.items = state.items.map((it) => (it.id === id ? { ...it, ...patch, updated_by: me.id, updated_at: now() } : it));
       save();

@@ -191,3 +191,84 @@ export function formatCLP(n) {
   if (!hasNumber(n)) return '';
   return '$' + Math.round(Number(n)).toLocaleString('es-CL');
 }
+
+// ---------- Lista base de productos comunes en Chile ----------
+// [nombre, sección, pasillo]. Se carga desde Ajustes y cada persona desmarca lo que no usa.
+export const BASE_PRODUCTS = [
+  ['Arroz', 'Despensa', 'Abarrotes'], ['Fideos', 'Despensa', 'Abarrotes'], ['Aceite', 'Despensa', 'Abarrotes'],
+  ['Sal', 'Despensa', 'Abarrotes'], ['Azúcar', 'Despensa', 'Abarrotes'], ['Harina', 'Despensa', 'Abarrotes'],
+  ['Lentejas', 'Despensa', 'Abarrotes'], ['Porotos', 'Despensa', 'Abarrotes'], ['Garbanzos', 'Despensa', 'Abarrotes'],
+  ['Atún en lata', 'Despensa', 'Abarrotes'], ['Choclo en lata', 'Despensa', 'Abarrotes'], ['Arvejas en lata', 'Despensa', 'Abarrotes'],
+  ['Salsa de tomate', 'Despensa', 'Abarrotes'], ['Mayonesa', 'Despensa', 'Abarrotes'], ['Ketchup', 'Despensa', 'Abarrotes'],
+  ['Mostaza', 'Despensa', 'Abarrotes'], ['Vinagre', 'Despensa', 'Abarrotes'], ['Caldo en cubos', 'Despensa', 'Abarrotes'],
+  ['Orégano', 'Despensa', 'Abarrotes'], ['Pimienta', 'Despensa', 'Abarrotes'], ['Comino', 'Despensa', 'Abarrotes'],
+  ['Galletas', 'Despensa', 'Abarrotes'], ['Pan de molde', 'Despensa', 'Panadería'], ['Avena', 'Despensa', 'Desayuno'],
+  ['Cereal', 'Despensa', 'Desayuno'], ['Café', 'Despensa', 'Desayuno'], ['Té', 'Despensa', 'Desayuno'],
+  ['Mermelada', 'Despensa', 'Desayuno'], ['Agua mineral', 'Despensa', 'Bebidas'], ['Jugo', 'Despensa', 'Bebidas'],
+  ['Leche', 'Refrigerador', 'Lácteos y huevos'], ['Huevos', 'Refrigerador', 'Lácteos y huevos'], ['Yogur', 'Refrigerador', 'Lácteos y huevos'],
+  ['Queso', 'Refrigerador', 'Lácteos y huevos'], ['Quesillo', 'Refrigerador', 'Lácteos y huevos'], ['Mantequilla', 'Refrigerador', 'Lácteos y huevos'],
+  ['Crema', 'Refrigerador', 'Lácteos y huevos'], ['Jamón', 'Refrigerador', 'Carnes'],
+  ['Pechuga de pollo', 'Congelador', 'Carnes'], ['Carne molida', 'Congelador', 'Carnes'], ['Pescado', 'Congelador', 'Carnes'],
+  ['Hamburguesas', 'Congelador', 'Congelados'], ['Verduras congeladas', 'Congelador', 'Congelados'], ['Helado', 'Congelador', 'Congelados'],
+  ['Plátanos', 'Frutas y verduras', 'Frutas y verduras'], ['Manzanas', 'Frutas y verduras', 'Frutas y verduras'], ['Naranjas', 'Frutas y verduras', 'Frutas y verduras'],
+  ['Limones', 'Frutas y verduras', 'Frutas y verduras'], ['Paltas', 'Frutas y verduras', 'Frutas y verduras'], ['Tomates', 'Frutas y verduras', 'Frutas y verduras'],
+  ['Papas', 'Frutas y verduras', 'Frutas y verduras'], ['Cebollas', 'Frutas y verduras', 'Frutas y verduras'], ['Ajo', 'Frutas y verduras', 'Frutas y verduras'],
+  ['Lechuga', 'Frutas y verduras', 'Frutas y verduras'], ['Zanahorias', 'Frutas y verduras', 'Frutas y verduras'], ['Pimentón', 'Frutas y verduras', 'Frutas y verduras'],
+  ['Detergente', 'Aseo', 'Limpieza'], ['Suavizante', 'Aseo', 'Limpieza'], ['Lavaloza', 'Aseo', 'Limpieza'],
+  ['Cloro', 'Aseo', 'Limpieza'], ['Limpiador multiuso', 'Aseo', 'Limpieza'], ['Limpiavidrios', 'Aseo', 'Limpieza'],
+  ['Desinfectante', 'Aseo', 'Limpieza'], ['Esponjas', 'Aseo', 'Limpieza'], ['Bolsas de basura', 'Aseo', 'Limpieza'],
+  ['Toalla de papel', 'Aseo', 'Limpieza'], ['Papel aluminio', 'Aseo', 'Limpieza'], ['Film plástico', 'Aseo', 'Limpieza'],
+  ['Papel higiénico', 'Baño', 'Higiene personal'], ['Shampoo', 'Baño', 'Higiene personal'], ['Acondicionador', 'Baño', 'Higiene personal'],
+  ['Jabón', 'Baño', 'Higiene personal'], ['Pasta de dientes', 'Baño', 'Higiene personal'], ['Cepillo de dientes', 'Baño', 'Higiene personal'],
+  ['Hilo dental', 'Baño', 'Higiene personal'], ['Desodorante', 'Baño', 'Higiene personal'], ['Pañuelos desechables', 'Baño', 'Higiene personal'],
+  ['Máquinas de afeitar', 'Baño', 'Higiene personal'], ['Toallas húmedas', 'Baño', 'Higiene personal'],
+];
+
+// Productos de la lista base que el hogar todavía no tiene (comparando nombres sin mayúsculas ni tildes).
+const plain = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+export function missingBaseProducts(items) {
+  const have = new Set(items.map((it) => plain(it.name)));
+  return BASE_PRODUCTS.filter(([name]) => !have.has(plain(name)));
+}
+
+// Sección probable de un producto nuevo según su nombre.
+const SECTION_HINTS = [
+  [/detergente|suavizante|lavaloza|cloro|limpia|desinfect|esponja|bolsa.*basura|quitagrasa|toalla de papel|nova|aluminio|film/, 'Aseo'],
+  [/papel higi|confort|shampoo|champ|acondicionador|jab[oó]n|pasta dental|pasta de dientes|cepillo|desodorante|hilo dental|pa[nñ]uelo|afeitar|toallas? (higi|h[uú]med)/, 'Baño'],
+  [/helado|congelad|hamburguesa|nugget/, 'Congelador'],
+  [/leche|yogur|queso|quesillo|mantequilla|margarina|crema|jam[oó]n|huevo|manjar/, 'Refrigerador'],
+  [/pl[aá]tano|manzana|naranja|lim[oó]n|palta|tomate|papa\b|papas\b|cebolla|ajo\b|lechuga|zanahoria|piment[oó]n|pepino|zapallo|fruta|verdura/, 'Frutas y verduras'],
+  [/perro|gato|mascota|arena sanitaria/, 'Mascotas'],
+];
+export function guessSection(name) {
+  const n = (name || '').toLowerCase();
+  for (const [re, section] of SECTION_HINTS) if (re.test(n)) return section;
+  return 'Despensa';
+}
+
+// ---------- Producto desde un enlace de supermercado ----------
+const CHAIN_HOSTS = [
+  [/(^|\.)jumbo\.cl$/, 'Jumbo'], [/(^|\.)lider\.cl$/, 'Lider'], [/(^|\.)santaisabel\.cl$/, 'Santa Isabel'],
+  [/(^|\.)unimarc\.cl$/, 'Unimarc'], [/(^|\.)tottus\.cl$/, 'Tottus'],
+];
+const NOISE = new Set(['p', 'ip', 'product', 'products', 'producto', 'productos', 'sku', 'supermercado', 'catalogo', 'catalog', 'articulo', 'item', 'tottus-cl', 'es', 'cl']);
+
+// Lee el nombre del producto desde la dirección de su página (la parte con palabras separadas por guiones).
+// No descarga la página: el navegador no deja leer otro sitio desde la app.
+export function parseProductLink(text) {
+  const m = String(text || '').match(/https?:\/\/[^\s]+/);
+  if (!m) return null;
+  let url;
+  try { url = new URL(m[0]); } catch { return null; }
+  const host = url.hostname.toLowerCase();
+  const chainHit = CHAIN_HOSTS.find(([re]) => re.test(host));
+  const segments = url.pathname.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } })
+    .filter((s) => s && !NOISE.has(s.toLowerCase()) && /[a-záéíóúñ]/i.test(s) && !/^[a-z]{0,3}\d{5,}$/i.test(s));
+  if (!segments.length) return null;
+  const best = segments.reduce((a, b) => (b.split(/[-_+]/).length > a.split(/[-_+]/).length ? b : a));
+  const words = best.replace(/\.html?$/i, '').split(/[-_+\s]+/).filter((w) => w && !/^\d{6,}$/.test(w));
+  if (words.length < 1 || !words.some((w) => /[a-záéíóúñ]{2,}/i.test(w))) return null;
+  const lower = words.join(' ').toLowerCase();
+  const name = lower.charAt(0).toUpperCase() + lower.slice(1);
+  return { name, chain: chainHit ? chainHit[1] : null, url: url.origin + url.pathname };
+}

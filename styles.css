@@ -148,5 +148,8 @@ legend { font-size: 14px; color: var(--muted); }
 .actions { justify-content: flex-end; }
 details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 
+dialog .base-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 10px; }
+dialog .base-grid label { color: var(--text); font-size: 15px; }
+
 /* El atributo hidden gana siempre, aunque la clase defina display */
 [hidden] { display: none !important; }

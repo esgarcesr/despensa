@@ -4,6 +4,7 @@ import {
   LEVELS, SECTIONS, CHAINS, CATEGORIES, guessEmoji, guessCategory, priority, isOnList,
   groupByPriority, shoppingList, boughtPatch, offersForList, totalsByChain, cheapestChain,
   bestPrice, pricesFor, isOffer, discountPct, formatCLP, byName,
+  missingBaseProducts, guessSection, parseProductLink,
 } from './logic.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -39,7 +40,26 @@ async function start() {
     showError(e);
   }
   render();
+  handleSharedLink();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+// Android: al compartir una página del supermercado con la app instalada, llega como ?url=…&text=…
+function handleSharedLink() {
+  const q = new URLSearchParams(location.search);
+  const shared = [q.get('url'), q.get('text'), q.get('title')].filter(Boolean).join(' ');
+  if (!shared) return;
+  history.replaceState(null, '', location.pathname);
+  const s = store.getState();
+  if (!s.household) return toast('Entra a tu hogar y vuelve a compartir el enlace.');
+  addFromLink(shared);
+}
+
+function addFromLink(text) {
+  const p = parseProductLink(text);
+  if (!p) return toast('No reconocí ese enlace. Pega la dirección de la página del producto.');
+  openEditor(null, { name: p.name, section: guessSection(p.name), note: p.url });
+  if (p.chain) toast(`Producto de ${p.chain}: revisa el nombre y guarda.`);
 }
 
 async function onStoreChange(info = {}) {
@@ -232,6 +252,10 @@ function renderPantry(s) {
     .map((sec) => ({ sec, list: items.filter((it) => it.section === sec.name).sort(byName) }))
     .filter((g) => g.list.length);
   return `
+    <form class="addbar" data-form="link">
+      <input name="url" inputmode="url" autocomplete="off" placeholder="Pegar enlace de Jumbo, Lider, Unimarc…" required>
+      <button>Agregar</button>
+    </form>
     <div class="searchbar"><input type="search" data-input="search" placeholder="Buscar producto" value="${esc(ui.search)}"></div>
     <div class="chips">
       <button class="chip${ui.section === '' ? ' on' : ''}" data-action="section" data-section="">Todo</button>
@@ -325,6 +349,11 @@ function renderSettings(s) {
       <ul class="members">${s.members.map((m) => `<li>${esc(m.display_name || 'Sin nombre')}${s.me && m.user_id === s.me.id ? ' (tú)' : ''}</li>`).join('')}</ul>
     </section>
     <section class="card">
+      <h2>Lista base</h2>
+      <p class="hint">${missingBaseProducts(s.items).length} productos comunes que aún no están en tu despensa.</p>
+      <button data-action="open-base">Elegir productos comunes</button>
+    </section>
+    <section class="card">
       <h2>Mis supermercados</h2>
       <div class="chips">${CHAINS.map((c) => `<button class="chip${chains.includes(c) ? ' on' : ''}" data-action="toggle-chain" data-chain="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     </section>
@@ -352,11 +381,11 @@ function renderSettings(s) {
 
 // ---------- Editor de producto ----------
 
-function openEditor(id) {
+function openEditor(id, prefill = {}) {
   const s = store.getState();
   const it = id ? s.items.find((x) => x.id === id) : null;
   const chains = activeChains(s);
-  const sec = it ? it.section : (ui.section || 'Despensa');
+  const sec = it ? it.section : (prefill.section || ui.section || 'Despensa');
   const ps = it ? pricesFor(s.prices, it.id) : [];
   const priceOf = (c, f) => {
     const p = ps.find((x) => x.chain === c);
@@ -364,7 +393,7 @@ function openEditor(id) {
   };
   editor.innerHTML = `<form method="dialog" data-form="item" data-id="${esc(id || '')}">
     <h2>${it ? 'Editar producto' : 'Nuevo producto'}</h2>
-    <label>Nombre <input name="name" value="${esc(it ? it.name : '')}" required></label>
+    <label>Nombre <input name="name" value="${esc(it ? it.name : prefill.name || '')}" required></label>
     <div class="row">
       <label>Ícono <input name="emoji" value="${esc(it ? it.emoji || '' : '')}" placeholder="auto" maxlength="4" class="short"></label>
       <label>Sección <select name="section">${SECTIONS.map((x) => `<option${x.name === sec ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
@@ -382,6 +411,7 @@ function openEditor(id) {
         <label>Unidad <input name="unit" value="${esc(it ? it.unit || '' : '')}" placeholder="un, kg, L" class="short"></label>
       </div>
     </details>
+    <label>Nota o enlace <input name="note" value="${esc(it ? it.note || '' : prefill.note || '')}" placeholder="Marca, tamaño o dirección del producto"></label>
     <label class="check"><input type="checkbox" name="manual_list"${it && it.manual_list ? ' checked' : ''}> Dejar en la lista aunque haya stock</label>
     ${chains.length ? `<fieldset><legend>Precios (CLP)</legend>
       ${chains.map((c) => `<div class="row price-edit"><span>${esc(c)}</span>
@@ -393,6 +423,25 @@ function openEditor(id) {
       ${it ? '<button type="button" class="danger" data-action="delete-item">Eliminar</button>' : ''}
       <button type="button" data-action="close-editor">Cancelar</button>
       <button class="primary">Guardar</button>
+    </div>
+  </form>`;
+  editor.showModal();
+}
+
+function openBase() {
+  const s = store.getState();
+  const missing = missingBaseProducts(s.items);
+  if (!missing.length) return toast('Ya tienes todos los productos de la lista base.');
+  const sections = [...new Set(missing.map(([, sec]) => sec))];
+  editor.innerHTML = `<form method="dialog" data-form="base">
+    <h2>Lista base</h2>
+    <p class="hint">Desmarca lo que no usas. Quedan como "Lleno"; después baja el nivel de lo que tengas poco.</p>
+    ${sections.map((sec) => `<fieldset><legend>${esc(sec)}</legend><div class="base-grid">
+      ${missing.filter(([, x]) => x === sec).map(([name]) => `<label class="check"><input type="checkbox" name="base" value="${esc(name)}" checked> ${esc(guessEmoji(name, sec))} ${esc(name)}</label>`).join('')}
+    </div></fieldset>`).join('')}
+    <div class="row actions">
+      <button type="button" data-action="close-editor">Cancelar</button>
+      <button class="primary">Agregar seleccionados</button>
     </div>
   </form>`;
   editor.showModal();
@@ -418,6 +467,7 @@ async function saveItem(form) {
     min_quantity: num(fd.get('min_quantity')),
     unit: fd.get('unit').trim() || null,
     manual_list: fd.get('manual_list') === 'on',
+    note: (fd.get('note') || '').trim() || null,
   };
   let id = form.dataset.id;
   if (id) {
@@ -501,6 +551,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'sign-out': ui.pendingEmail = ''; await store.signOut(); return render();
     case 'change-email': ui.pendingEmail = ''; return render();
+    case 'open-base': return openBase();
     case 'close-editor': return editor.close();
     case 'delete-item': {
       const fid = editor.querySelector('form').dataset.id;
@@ -554,6 +605,19 @@ document.addEventListener('submit', async (e) => {
       form.reset();
       if (existing) return act(() => store.updateItem(existing.id, { manual_list: true }));
       return act(() => store.addItem({ name, section: 'Otros', category: 'Otros', level: 0, min_level: 1, emoji: guessEmoji(name, 'Otros'), manual_list: true }));
+    }
+    case 'link': {
+      const text = fd.get('url');
+      form.reset();
+      return addFromLink(text);
+    }
+    case 'base': {
+      const chosen = new Set(fd.getAll('base'));
+      const rows = missingBaseProducts(s.items).filter(([name]) => chosen.has(name))
+        .map(([name, section, category]) => ({ name, section, category, level: 3, min_level: 1, emoji: guessEmoji(name, section), manual_list: false }));
+      editor.close();
+      if (!rows.length) return undefined;
+      return act(async () => { await store.addItems(rows); toast(`${rows.length} productos agregados`); });
     }
     case 'item':
       editor.close();

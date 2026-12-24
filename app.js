@@ -8,10 +8,16 @@ import {
   imageAt, refOf, catalogByRef, catalogBySlug, jumboSlug, bestMatch, parseReceiptText, itemFromJumbo, tokens,
   withEvents, predictRunOut, expiryStatus, priceStats, isLowestSeen, matchRecipes, weeklySummary, summaryText,
   normalizeBarcode, catalogByBarcode,
+  storeSearchUrl, tottusProduct, itemFromTottus, linkOf, withLink, detectReceiptChain, listReason, setListRules, listRules,
+  suggestions, splitBasket,
 } from './logic.js';
 
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.23.0/umd/index.min.js';
 const AUTO_KEY = 'despensa-auto-jumbo';
+const PREDICT_KEY = 'despensa-prediccion-dias';
+setListRules({ predictDays: Number(localStorage.getItem(PREDICT_KEY) ?? 3) });
+// Tiendas cuyo precio la app puede leer sola. Las demás se buscan en su página y el precio se anota a mano o sale de la boleta.
+const AUTO_CHAINS = ['Jumbo', 'Tottus'];
 
 // Todo cambio de un producto pasa por aquí para registrar compras y agotados (predicción y resumen semanal).
 async function update(id, patch, boughtQty) {
@@ -54,6 +60,14 @@ async function jumboSearch(text, n = 12) {
 async function jumboBySlug(slug) {
   const res = await jumboSearch(slug.replace(/-/g, ' '), 8);
   return res.find((p) => p.slug === slug) || null;
+}
+
+// Búsqueda en vivo en Tottus: su búsqueda pública también responde a otras páginas.
+async function tottusSearch(text, n = 24) {
+  const r = await fetch('https://www.tottus.cl/s/browse/v1/search/cl?Ntt=' + encodeURIComponent(text) + '&page=1');
+  if (!r.ok) throw new Error('Tottus no respondió (' + r.status + ')');
+  const a = await r.json();
+  return ((a.data && a.data.results) || []).map(tottusProduct).filter((p) => p && p.price).slice(0, n);
 }
 
 const $ = (sel) => document.querySelector(sel);
@@ -122,29 +136,56 @@ async function addFromLink(text) {
   }
   const p = parseProductLink(text);
   if (!p) return toast('No reconocí ese enlace. Pega la dirección de la página del producto.');
-  openEditor(null, { name: p.name, section: guessSection(p.name), note: p.url });
-  if (p.chain) toast(`Producto de ${p.chain}: revisa el nombre y guarda. La foto solo se trae desde Jumbo.`);
+  const link = p.chain ? { [p.chain]: { url: p.url } } : {};
+  // Tottus: la dirección trae su número de producto, con eso se leen foto y precio.
+  const tid = p.chain === 'Tottus' && (p.url.match(/\/articulo\/(\d+)/) || [])[1];
+  if (tid) {
+    $('#sync').textContent = 'Buscando en Tottus…';
+    const res = await tottusSearch(p.name, 40).catch(() => []);
+    $('#sync').textContent = '';
+    const t = res.find((x) => x.id === tid);
+    if (t) {
+      openEditor(null, { ...itemFromTottus(t), prices: { Tottus: { price: t.price, list: t.list } } });
+      return toast('Producto de Tottus: revisa y guarda.');
+    }
+  }
+  // Lider trae el código de barras en la dirección: si está en la lista base, se usa su foto y ficha.
+  if (p.gtin) {
+    const cp = catalogByBarcode(await loadCatalog(), p.gtin);
+    if (cp) {
+      const base = itemFromJumbo(cp);
+      openEditor(null, { ...base, barcode: p.gtin, meta: { links: link } });
+      return toast(`Producto de ${p.chain}, encontrado en la lista base: revisa y guarda.`);
+    }
+  }
+  openEditor(null, { name: p.name, section: guessSection(p.name), note: p.url, barcode: p.gtin || '', meta: { links: link } });
+  if (p.chain) toast(`Producto de ${p.chain}: revisa el nombre y anota el precio. Foto y precio solos llegan desde Jumbo y Tottus.`);
 }
 
-async function searchJumbo(words) {
-  $('#sync').textContent = 'Buscando en Jumbo…';
-  let res = [];
-  try {
-    res = await jumboSearch(words, 20);
-  } catch (e) {
-    $('#sync').textContent = '';
-    return showError(e);
-  }
+async function searchStores(words) {
+  $('#sync').textContent = 'Buscando en Jumbo y Tottus…';
+  const [j, t] = await Promise.allSettled([jumboSearch(words, 16), tottusSearch(words, 16)]);
   $('#sync').textContent = '';
+  const res = j.status === 'fulfilled' ? j.value : [];
+  const tot = t.status === 'fulfilled' ? t.value : [];
   ui.searchResults = res;
-  editor.innerHTML = `<form method="dialog" data-form="none">
-    <h2>Jumbo: “${esc(words)}”</h2>
-    ${res.length ? res.map((p, i) => `<div class="result-row">
-      <button type="button" class="thumb" data-action="zoom" data-src="${esc(imageAt(p.img, 750))}"><img src="${esc(imageAt(p.img, 250))}" alt="" loading="lazy"></button>
+  ui.tottusResults = tot;
+  const row = (p, i, storeName) => `<div class="result-row">
+      ${p.img ? `<button type="button" class="thumb" data-action="zoom" data-src="${esc(storeName === 'jumbo' ? imageAt(p.img, 750) : p.img)}"><img src="${esc(storeName === 'jumbo' ? imageAt(p.img, 250) : p.img)}" alt="" loading="lazy"></button>` : ''}
       <div class="info"><div class="name wrap">${esc(p.name)}</div><div class="meta">${formatCLP(p.price)}${p.list > p.price ? ` <s>${formatCLP(p.list)}</s>` : ''}</div></div>
-      <button type="button" class="primary" data-action="pick-result" data-index="${i}">Agregar</button>
-    </div>`).join('') : '<p class="empty">Jumbo no encontró productos con esas palabras.</p>'}
-    <p class="hint">Datos e imágenes: Jumbo.cl</p>
+      <button type="button" class="primary" data-action="pick-result" data-store="${storeName}" data-index="${i}">Agregar</button>
+    </div>`;
+  const others = ['Santa Isabel', 'Lider', 'Mercado Libre', 'PedidosYa Market'];
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>“${esc(words)}”</h2>
+    <h3>Jumbo</h3>
+    ${j.status === 'rejected' ? '<p class="hint">Jumbo no respondió ahora.</p>' : res.length ? res.map((p, i) => row(p, i, 'jumbo')).join('') : '<p class="empty">Jumbo no encontró productos con esas palabras.</p>'}
+    <h3>Tottus</h3>
+    ${t.status === 'rejected' ? '<p class="hint">Tottus no respondió ahora.</p>' : tot.length ? tot.map((p, i) => row(p, i, 'tottus')).join('') : '<p class="empty">Tottus no encontró productos con esas palabras.</p>'}
+    <h3>Otras tiendas</h3>
+    <p class="hint">Estas tiendas no dejan que la app lea sus productos. Ábrelas, copia el enlace del producto y pégalo en la app.</p>
+    <div class="chips">${others.map((c) => `<a class="chip" href="${esc(storeSearchUrl(c, words))}" target="_blank" rel="noopener">${esc(c)}</a>`).join('')}</div>
+    <p class="hint">Datos e imágenes: Jumbo.cl y Tottus.cl</p>
     <div class="row actions"><button type="button" data-action="close-editor">Cerrar</button></div>
   </form>`;
   editor.showModal();
@@ -392,11 +433,22 @@ function renderPantry(s) {
 
 // ---------- Lista de compras ----------
 
+function reasonBadge(it) {
+  const r = listReason(it);
+  if (r === 'ya') return '<span class="badge ya">Comprar ya</span>';
+  if (r === 'pronto') return '<span class="badge pronto">Pronto</span>';
+  if (r === 'prediccion') return '<span class="badge pronto">Se acabaría pronto</span>';
+  if (r === 'recurrente') return `<span class="badge">Cada ${esc(it.meta.every_days)} días</span>`;
+  return '<span class="badge">Agregado</span>';
+}
+
 function renderList(s) {
   const chains = activeChains(s);
   const groups = shoppingList(s.items);
   const totals = totalsByChain(s.items, s.prices, chains);
   const cheap = cheapestChain(totals);
+  const split = splitBasket(s.items, s.prices, chains);
+  const sugg = suggestions(s.items);
   const count = groups.reduce((n, g) => n + g.items.length, 0);
   const names = s.items.filter((it) => !isOnList(it)).map((it) => it.name).sort((a, b) => a.localeCompare(b, 'es'));
   return `
@@ -409,6 +461,14 @@ function renderList(s) {
       <h2>Total estimado</h2>
       ${totals.map((t) => `<div class="total-line${cheap && cheap.chain === t.chain ? ' best' : ''}"><span>${esc(t.chain)}</span><span>${t.priced ? formatCLP(t.total) : '—'} <small>${t.priced}/${t.count} con precio</small></span></div>`).join('')}
       ${cheap ? `<p class="hint">Lo más barato para toda la lista: <b>${esc(cheap.chain)}</b>.</p>` : '<p class="hint">Agrega precios en cada producto para comparar supermercados.</p>'}
+      ${split.groups.length > 1 ? `<h3>Repartiendo entre tiendas</h3>
+        ${split.groups.map((g) => `<div class="total-line"><span>${esc(g.chain)} <small>${g.items.length} producto${g.items.length === 1 ? '' : 's'}</small></span><span>${formatCLP(g.total)}</span></div>`).join('')}
+        <p class="hint">Total ${formatCLP(split.total)}${cheap && cheap.total > split.total ? `, ${formatCLP(cheap.total - split.total)} menos que todo en ${esc(cheap.chain)}` : ''}${split.missing ? `. ${split.missing} sin precio` : ''}.</p>` : ''}
+    </section>` : ''}
+    ${sugg.length ? `<section class="card">
+      <h2>Sueles comprar</h2>
+      <div class="chips">${sugg.map((x) => `<button class="chip" data-action="suggest-add" data-id="${esc(x.item.id)}">＋ ${esc(x.item.name)}</button>`).join('')}</div>
+      <p class="hint">Según cada cuánto lo compras. Un toque lo agrega a la lista.</p>
     </section>` : ''}
     ${!chains.length ? '<p class="hint card">Elige tus supermercados en Ajustes para ver totales y ofertas.</p>' : ''}
     ${groups.map((g) => `<section class="block"><h2>${esc(g.category)}</h2>${g.items.map((it) => {
@@ -418,7 +478,7 @@ function renderList(s) {
         ${thumb(it, true)}
         <div class="info" data-action="detail" data-id="${esc(it.id)}">
           <div class="name">${esc(it.name)}</div>
-          <div class="meta">${priority(it) === 'ya' ? '<span class="badge ya">Comprar ya</span>' : priority(it) === 'pronto' ? '<span class="badge pronto">Pronto</span>' : '<span class="badge">Agregado</span>'}${best ? ` ${formatCLP(best.price)} en ${esc(best.chain)}${isOffer(best) ? ` <span class="badge offer">-${discountPct(best)}%</span>` : ''}` : ''}</div>
+          <div class="meta">${reasonBadge(it)}${best ? ` ${formatCLP(best.price)} en ${esc(best.chain)}${isOffer(best) ? ` <span class="badge offer">-${discountPct(best)}%</span>` : ''}` : ''}</div>
         </div>
       </div>`;
     }).join('')}</section>`).join('') || '<p class="empty big">La lista está vacía. Todo tiene stock suficiente.</p>'}`;
@@ -429,7 +489,7 @@ function renderList(s) {
 function renderOffers(s) {
   const chains = activeChains(s);
   const offers = offersForList(s.items, s.prices, chains, ui.minDiscount);
-  const listed = s.items.filter(isOnList).sort(byName);
+  const listed = s.items.filter((it) => isOnList(it)).sort(byName);
   return `
     <section class="card">
       <h2>Ofertas de lo que te falta</h2>
@@ -443,7 +503,7 @@ function renderOffers(s) {
     </section>
     <section class="card">
       <h2>Precios de lo que falta</h2>
-      <p class="hint">Los productos que vienen de Jumbo actualizan su precio solos una vez al día al abrir la app. Lider, Santa Isabel, Unimarc y Tottus se anotan a mano (precio de hoy y precio normal). Cada precio queda en el historial del producto.</p>
+      <p class="hint">Jumbo y Tottus actualizan su precio solos una vez al día al abrir la app. Santa Isabel, Lider, Unimarc, PedidosYa Market y Mercado Libre se anotan a mano o salen de la boleta. Cada precio queda en el historial del producto.</p>
       ${!chains.length ? '<p class="hint">Primero elige tus supermercados en Ajustes.</p>' : ''}
       ${chains.length ? listed.map((it) => {
         const ps = pricesFor(s.prices, it.id).filter((p) => chains.includes(p.chain));
@@ -477,14 +537,24 @@ function renderSettings(s) {
       <h2>Lista base</h2>
       <p class="hint">300 productos de Jumbo con foto, descripción y tabla nutricional. Eliges cuáles agregar.</p>
       <button data-action="open-base">Elegir productos de la lista base</button>
-      ${chains.includes('Jumbo') ? `<h3>Precios de Jumbo</h3>
-      <button data-action="jumbo-prices">Actualizar precios de Jumbo</button>
-      <p class="hint">Se hace solo una vez al día al abrir la app. Lee el precio de hoy y el normal de los productos que vienen de Jumbo, guarda el historial y avisa las ofertas de lo que falta.</p>` : ''}
-      <p class="hint">Datos e imágenes de productos: Jumbo.cl.</p>
+      <p class="hint">Datos e imágenes de productos: Jumbo.cl y Tottus.cl.</p>
     </section>
     <section class="card">
       <h2>Mis supermercados</h2>
       <div class="chips">${CHAINS.map((c) => `<button class="chip${chains.includes(c) ? ' on' : ''}" data-action="toggle-chain" data-chain="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    </section>
+    <section class="card">
+      <h2>Automático</h2>
+      <label class="inline">Agregar a la lista lo que se acabaría en
+        <select data-input="predict-days">${[0, 2, 3, 5, 7].map((n) => `<option value="${n}"${listRules.predictDays === n ? ' selected' : ''}>${n ? n + ' días' : 'nunca'}</option>`).join('')}</select>
+      </label>
+      <p class="hint">Calculado con cada cuánto compras cada producto (necesita dos compras). En cada producto también puedes poner "Comprar cada N días".</p>
+      ${AUTO_CHAINS.some((c) => chains.includes(c)) ? `<h3>Precios de Jumbo y Tottus</h3>
+      <button data-action="jumbo-prices">Actualizar precios ahora</button>
+      <p class="hint">Se hace solo una vez al día al abrir la app: guarda el precio de hoy y el normal, y avisa las ofertas de lo que falta.</p>` : ''}
+      ${chains.includes('Tottus') ? `<button data-action="bulk-tottus">Vincular mis productos con Tottus</button>
+      <p class="hint">Busca cada producto en Tottus y te muestra el más parecido para confirmar.</p>` : ''}
+      <p class="hint">Santa Isabel, Lider, Unimarc, PedidosYa Market y Mercado Libre no dejan que la app lea sus precios. Se abren desde la ficha de cada producto, y sus precios se anotan a mano o salen de la boleta.</p>
     </section>
     <section class="card">
       <h2>Avisos</h2>
@@ -505,7 +575,7 @@ function renderSettings(s) {
       <p>${shared ? 'Conectado como ' + esc(s.me && s.me.name) : 'Modo local, sin cuenta.'}</p>
       ${shared ? '<button data-action="sign-out">Salir</button>' : ''}
     </section>
-    <p class="hint center">Despensa v1</p>`;
+    <p class="hint center">Despensa v6</p>`;
 }
 
 // ---------- Editor de producto ----------
@@ -520,14 +590,18 @@ function openEditor(id, prefill = {}) {
     const p = ps.find((x) => x.chain === c);
     if (p && p[f] !== null && p[f] !== undefined) return p[f];
     if (!it && c === 'Jumbo' && prefill.price) return f === 'price' ? prefill.price : (prefill.list && prefill.list > prefill.price ? prefill.list : '');
+    const pp = !it && prefill.prices && prefill.prices[c];
+    if (pp && pp.price) return f === 'price' ? pp.price : (pp.list && pp.list > pp.price ? pp.list : '');
     return '';
   };
+  const meta = it ? it.meta || {} : prefill.meta || {};
   const img = it ? it.image_url : prefill.image_url;
   editor.innerHTML = `<form method="dialog" data-form="item" data-id="${esc(id || '')}">
     <h2>${it ? 'Editar producto' : 'Nuevo producto'}</h2>
     ${img ? `<img class="editor-img" src="${esc(img)}" alt="">` : ''}
     <input type="hidden" name="image_url" value="${esc(img || '')}">
     <input type="hidden" name="product_ref" value="${esc(it ? it.product_ref || '' : prefill.product_ref || '')}">
+    <input type="hidden" name="meta" value="${esc(JSON.stringify(meta))}">
     <label>Nombre <input name="name" value="${esc(it ? it.name : prefill.name || '')}" required></label>
     <div class="row">
       <label>Ícono <input name="emoji" value="${esc(it ? it.emoji || '' : '')}" placeholder="auto" maxlength="4" class="short"></label>
@@ -552,6 +626,7 @@ function openEditor(id, prefill = {}) {
     </div>
     <label>Nota o enlace <input name="note" value="${esc(it ? it.note || '' : prefill.note || '')}" placeholder="Marca, tamaño o dirección del producto"></label>
     <label class="check"><input type="checkbox" name="manual_list"${it && it.manual_list ? ' checked' : ''}> Dejar en la lista aunque haya stock</label>
+    <label>Comprar cada <input name="every_days" type="number" min="0" step="1" class="short" value="${esc(meta.every_days || '')}" placeholder="—"> días <span class="hint">(pasa sola a la lista; vacío = no)</span></label>
     ${chains.length ? `<fieldset><legend>Precios (CLP)</legend>
       ${chains.map((c) => `<div class="row price-edit"><span>${esc(c)}</span>
         <input name="price:${esc(c)}" type="number" min="0" placeholder="Hoy" value="${esc(priceOf(c, 'price'))}">
@@ -595,6 +670,7 @@ async function openDetail(id) {
         ${st && st.count > 1 ? `<div class="price-hist">${(p.history || []).slice(-8).map((h) => `<span title="${esc(String(h.at).slice(0, 10))}">${esc(String(h.at).slice(5, 10).split('-').reverse().join('/'))} ${formatCLP(h.price)}</span>`).join('')}</div>
         <p class="hint">Desde ${esc(st.since.split('-').reverse().join('/'))}: mínimo ${formatCLP(st.min)}, promedio ${formatCLP(st.avg)}, máximo ${formatCLP(st.max)}.</p>` : ''}`;
     }).join('')}` : ''}
+    ${storesBlock(it, s)}
     <div data-variants></div>
     ${it.note ? `<p class="meta">${/^https?:\/\//.test(it.note) ? `<a href="${esc(it.note)}" target="_blank" rel="noopener">Ver en el supermercado</a>` : esc(it.note)}</p>` : ''}
     ${c ? '<p class="hint">Datos e imágenes: Jumbo.cl</p>' : ''}
@@ -606,6 +682,59 @@ async function openDetail(id) {
   ui.detailId = id;
   if (!editor.open) editor.showModal();
   loadVariants(it, c);
+}
+
+// Precio y enlace del producto en cada tienda. Jumbo y Tottus se leen solos; las demás se abren para buscar.
+function storesBlock(it, s) {
+  const mine = activeChains(s);
+  const list = mine.length ? CHAINS.filter((c) => mine.includes(c)) : CHAINS;
+  const rows = list.map((c) => {
+    const p = s.prices.find((x) => x.item_id === it.id && x.chain === c);
+    const link = linkOf(it, c) || (c === 'Jumbo' && it.product_ref && it.product_ref.startsWith('jumbo:') ? { url: 'https://www.jumbo.cl/' + it.product_ref.slice(6) + '/p' } : null);
+    const when = p && p.updated_at ? ` <small>${esc(String(p.updated_at).slice(5, 10).split('-').reverse().join('/'))}</small>` : '';
+    return `<div class="store-row">
+      <span class="store-name">${esc(c)}</span>
+      <span class="store-price">${p ? `${formatCLP(p.price)}${p.regular_price > p.price ? ` <s>${formatCLP(p.regular_price)}</s>` : ''}${when}` : '—'}</span>
+      <span class="store-acts">
+        ${link && link.url ? `<a class="chip" href="${esc(link.url)}" target="_blank" rel="noopener">Ver</a>` : ''}
+        ${c === 'Tottus' ? `<button type="button" class="chip" data-action="tottus-link" data-id="${esc(it.id)}">${link ? 'Cambiar' : 'Vincular'}</button>`
+          : `<a class="chip" href="${esc(storeSearchUrl(c, it.name))}" target="_blank" rel="noopener">Buscar</a>`}
+      </span>
+    </div>`;
+  }).join('');
+  return `<h3>En cada tienda</h3>${rows}
+    <div class="row link-row">
+      <input name="store-url" type="url" placeholder="Pegar enlace del producto en otra tienda">
+      <button type="button" data-action="save-link" data-id="${esc(it.id)}">Guardar</button>
+    </div>
+    <p class="hint">Jumbo y Tottus actualizan su precio solos. En las demás, el precio se anota en Editar o sale de la boleta.</p>`;
+}
+
+// Elegir el producto equivalente en Tottus para leer su precio cada día.
+async function openTottusLink(id) {
+  const it = store.getState().items.find((x) => x.id === id);
+  if (!it) return;
+  $('#sync').textContent = 'Buscando en Tottus…';
+  const res = await tottusSearch(tokens(it.name).slice(0, 4).join(' ') || it.name, 12).catch((e) => { showError(e); return []; });
+  $('#sync').textContent = '';
+  ui.tottusResults = res;
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>Vincular con Tottus</h2>
+    <p class="meta">${esc(it.name)}</p>
+    ${res.length ? res.map((t, i) => `<div class="result-row">
+      ${t.img ? `<button type="button" class="thumb" data-action="zoom" data-src="${esc(t.img)}"><img src="${esc(t.img)}" alt="" loading="lazy"></button>` : ''}
+      <div class="info"><div class="name wrap">${esc(t.name)}</div><div class="meta">${formatCLP(t.price)}${t.list ? ` <s>${formatCLP(t.list)}</s>` : ''}</div></div>
+      <button type="button" class="primary" data-action="tottus-pick" data-index="${i}" data-id="${esc(id)}">Vincular</button>
+    </div>`).join('') : '<p class="empty">Tottus no encontró ese producto. Prueba editando el nombre.</p>'}
+    <p class="hint">Datos e imágenes: Tottus.cl</p>
+    <div class="row actions"><button type="button" data-action="back-detail" data-id="${esc(id)}">Volver</button></div>
+  </form>`;
+  if (!editor.open) editor.showModal();
+}
+
+async function linkTottus(it, t) {
+  await update(it.id, { meta: withLink(it, 'Tottus', { id: t.id, url: t.url, name: t.name }) });
+  await store.setPrices([{ item_id: it.id, chain: 'Tottus', price: t.price, regular_price: t.list, source: 'tottus' }]);
 }
 
 function detailStatus(it) {
@@ -712,26 +841,33 @@ function filterBase() {
 // Precios de hoy en Jumbo para los productos vinculados (consulta en vivo, uno por uno).
 async function refreshJumboPrices(onlyIds = null, quiet = false) {
   const s = store.getState();
-  const linked = s.items.filter((it) => it.product_ref && it.product_ref.startsWith('jumbo:') && (!onlyIds || onlyIds.includes(it.id)));
-  if (!linked.length) return toast('No hay productos vinculados a Jumbo.');
+  const chains = activeChains(s);
+  const pick = (it) => !onlyIds || onlyIds.includes(it.id);
+  const jumbo = chains.includes('Jumbo') ? s.items.filter((it) => pick(it) && it.product_ref && it.product_ref.startsWith('jumbo:')) : [];
+  const tottus = chains.includes('Tottus') ? s.items.filter((it) => pick(it) && linkOf(it, 'Tottus')) : [];
+  const total = jumbo.length + tottus.length;
+  if (!total) { if (!quiet) toast('No hay productos vinculados a Jumbo o Tottus.'); return; }
   let done = 0;
-  let offers = 0;
   const rows = [];
-  for (const it of linked) {
-    $('#sync').textContent = `Precios Jumbo ${++done}/${linked.length}…`;
+  for (const it of jumbo) {
+    $('#sync').textContent = `Precios ${++done}/${total}…`;
     const p = await jumboBySlug(it.product_ref.slice(6)).catch(() => null);
-    if (p && p.price) {
-      rows.push({ item_id: it.id, chain: 'Jumbo', price: p.price, regular_price: p.list > p.price ? p.list : null });
-      if (p.list > p.price) offers++;
-    }
+    if (p && p.price) rows.push({ item_id: it.id, chain: 'Jumbo', price: p.price, regular_price: p.list > p.price ? p.list : null, source: 'jumbo' });
+  }
+  for (const it of tottus) {
+    $('#sync').textContent = `Precios ${++done}/${total}…`;
+    const link = linkOf(it, 'Tottus');
+    const res = await tottusSearch(link.name || it.name, 48).catch(() => []);
+    const t = res.find((x) => x.id === String(link.id));
+    if (t && t.price) rows.push({ item_id: it.id, chain: 'Tottus', price: t.price, regular_price: t.list, source: 'tottus' });
   }
   $('#sync').textContent = '';
   if (rows.length) await store.setPrices(rows);
   const now = store.getState();
-  const needed = offersForList(now.items, now.prices, ['Jumbo'], ui.minDiscount);
+  const needed = offersForList(now.items, now.prices, AUTO_CHAINS.filter((c) => chains.includes(c)), ui.minDiscount);
   if (quiet) {
     if (needed.length) {
-      const msg = `Ofertas en Jumbo de lo que falta: ${needed.slice(0, 3).map((o) => o.item.name).join(', ')}${needed.length > 3 ? '…' : ''}`;
+      const msg = `Ofertas de lo que falta: ${needed.slice(0, 3).map((o) => `${o.item.name} en ${o.price.chain}`).join(', ')}${needed.length > 3 ? '…' : ''}`;
       toast(msg);
       if ('Notification' in window && Notification.permission === 'granted') {
         try { new Notification('Despensa', { body: msg, icon: 'icon-192.png' }); } catch { /* algunos navegadores solo avisan desde el service worker */ }
@@ -739,7 +875,55 @@ async function refreshJumboPrices(onlyIds = null, quiet = false) {
     }
     return;
   }
-  toast(`Precios de Jumbo actualizados: ${rows.length} de ${linked.length}${offers ? `, ${offers} en oferta` : ''}.`);
+  const offers = rows.filter((r) => r.regular_price && r.regular_price > r.price).length;
+  toast(`Precios actualizados: ${rows.length} de ${total}${offers ? `, ${offers} en oferta` : ''}.`);
+}
+
+// Vincular de una vez los productos con Tottus: la app propone el más parecido y la persona confirma.
+async function bulkTottus() {
+  const s = store.getState();
+  const todo = s.items.filter((it) => !linkOf(it, 'Tottus')).sort((a, b) => (isOnList(a) ? 0 : 1) - (isOnList(b) ? 0 : 1)).slice(0, 60);
+  if (!todo.length) return toast('Todos tus productos ya están vinculados con Tottus.');
+  const found = [];
+  let n = 0;
+  for (const it of todo) {
+    $('#sync').textContent = `Buscando en Tottus ${++n}/${todo.length}…`;
+    const res = await tottusSearch(tokens(it.name).slice(0, 4).join(' ') || it.name, 12).catch(() => []);
+    const m = bestMatch(it.name, res);
+    if (m) found.push({ item: it, t: m.item, score: m.score });
+  }
+  $('#sync').textContent = '';
+  ui.bulkTottus = found;
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>Vincular con Tottus</h2>
+    <p class="hint">Encontré ${found.length} de ${todo.length} productos. Desmarca los que no sean el mismo producto.</p>
+    ${found.map((f, i) => `<label class="receipt-row">
+      <input type="checkbox" name="bt:${i}"${f.score >= 0.75 ? ' checked' : ''}>
+      ${f.t.img ? `<img src="${esc(f.t.img)}" alt="">` : ''}
+      <div class="info"><div class="name wrap">${esc(f.t.name)}</div><div class="meta">Tuyo: ${esc(f.item.name)} · ${formatCLP(f.t.price)}</div></div>
+    </label>`).join('') || '<p class="empty">No encontré coincidencias claras.</p>'}
+    <p class="hint">Datos e imágenes: Tottus.cl</p>
+    <div class="row actions">
+      <button type="button" data-action="close-editor">Cancelar</button>
+      ${found.length ? '<button type="button" class="primary" data-action="bulk-tottus-apply">Vincular marcados</button>' : ''}
+    </div>
+  </form>`;
+  if (!editor.open) editor.showModal();
+}
+
+async function applyBulkTottus() {
+  const list = ui.bulkTottus || [];
+  const chosen = list.filter((f, i) => editor.querySelector(`[name="bt:${i}"]`)?.checked);
+  editor.close();
+  const rows = [];
+  for (const f of chosen) {
+    const cur = store.getState().items.find((x) => x.id === f.item.id);
+    if (!cur) continue;
+    await update(cur.id, { meta: withLink(cur, 'Tottus', { id: f.t.id, url: f.t.url, name: f.t.name }) });
+    rows.push({ item_id: cur.id, chain: 'Tottus', price: f.t.price, regular_price: f.t.list, source: 'tottus' });
+  }
+  if (rows.length) await store.setPrices(rows);
+  toast(`${rows.length} productos vinculados con Tottus`);
 }
 
 // ---------- Boletas, facturas y órdenes de compra ----------
@@ -813,6 +997,7 @@ async function importReceiptText(text) {
   const s = store.getState();
   const cat = await loadCatalog();
   const lines = parseReceiptText(text);
+  ui.receiptChain = detectReceiptChain(text);
   ui.receipt = lines.map((l) => {
     const inPantry = bestMatch(l.name, s.items);
     const inCatalog = inPantry ? null : bestMatch(l.name, cat);
@@ -821,6 +1006,8 @@ async function importReceiptText(text) {
   editor.innerHTML = `<form method="dialog" data-form="receipt">
     <h2>Productos de la boleta</h2>
     ${lines.length ? `<p class="hint">Revisa nombres y cantidades. Lo comprado se suma a la despensa como "Lleno".</p>
+    <label class="inline">Tienda <select name="chain"><option value="">No guardar precios</option>${CHAINS.map((c) => `<option${c === ui.receiptChain ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <p class="hint">Con la tienda elegida, el precio de cada producto queda guardado para comparar.</p>
     ${ui.receipt.map((r, i) => {
       const pantry = r.pantryId ? s.items.find((x) => x.id === r.pantryId) : null;
       const cp = r.catalogSlug ? catalogBySlug(cat, r.catalogSlug) : null;
@@ -834,6 +1021,7 @@ async function importReceiptText(text) {
           <div class="meta">${esc(label)}</div>
         </div>
         <input name="qty:${i}" type="number" min="1" step="1" value="${esc(r.qty)}" class="qty-in" aria-label="Cantidad">
+        <input name="price:${i}" type="number" min="0" step="1" value="${esc(r.price || '')}" class="qty-in" placeholder="$" aria-label="Precio unitario">
       </div>`;
     }).join('')}` : '<p class="empty">No encontré productos en el archivo. Prueba con una foto más nítida y derecha, o con el PDF de la compra.</p>'}
     <details><summary>Ver el texto leído</summary><pre class="raw">${esc(text)}</pre></details>
@@ -850,12 +1038,15 @@ async function applyReceipt(form) {
   const cat = await loadCatalog();
   const fd = new FormData(form);
   const news = [];
+  const chain = String(fd.get('chain') || '');
+  const priced = [];
   let updated = 0;
   for (let i = 0; i < ui.receipt.length; i++) {
     if (fd.get('use:' + i) !== 'on') continue;
     const r = ui.receipt[i];
     const name = String(fd.get('name:' + i) || '').trim();
     const qty = Math.max(1, Number(fd.get('qty:' + i)) || 1);
+    const unit = Math.round(Number(fd.get('price:' + i)) || 0);
     if (!name) continue;
     let pantry = r.pantryId && name === r.name ? s.items.find((x) => x.id === r.pantryId) : null;
     let cp = r.catalogSlug && name === r.name ? catalogBySlug(cat, r.catalogSlug) : null;
@@ -866,16 +1057,27 @@ async function applyReceipt(form) {
     }
     if (pantry) {
       await update(pantry.id, boughtPatch(pantry, qty), qty);
+      if (chain && unit) priced.push({ id: pantry.id, price: unit });
       updated++;
     } else if (cp) {
-      news.push(itemFromJumbo(cp));
+      news.push({ item: itemFromJumbo(cp), price: unit });
     } else {
       const section = guessSection(name);
-      news.push({ name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 3, min_level: 1, manual_list: false });
+      news.push({ item: { name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 3, min_level: 1, manual_list: false }, price: unit });
     }
   }
-  if (news.length) await store.addItems(news);
-  toast(`Boleta: ${updated} actualizados y ${news.length} nuevos en la despensa.`);
+  if (news.length) {
+    await store.addItems(news.map((n) => n.item));
+    if (chain) {
+      const now = store.getState().items;
+      for (const n of news) {
+        const created = n.price && now.filter((x) => x.name === n.item.name).pop();
+        if (created) priced.push({ id: created.id, price: n.price });
+      }
+    }
+  }
+  if (chain && priced.length) await store.setPrices(priced.map((p) => ({ item_id: p.id, chain, price: p.price, regular_price: null, source: 'boleta' })));
+  toast(`Boleta: ${updated} actualizados y ${news.length} nuevos${priced.length ? `, ${priced.length} precios de ${chain} guardados` : ''}.`);
 }
 
 // ---------- Resumen semanal ----------
@@ -1027,8 +1229,9 @@ async function onBarcode(raw) {
 // Una vez al día, al abrir la app, actualiza los precios de los productos vinculados a Jumbo.
 async function autoJumbo() {
   const s = store.getState();
-  if (!s.household || !activeChains(s).includes('Jumbo')) return;
-  if (!s.items.some((it) => it.product_ref && it.product_ref.startsWith('jumbo:'))) return;
+  const chains = activeChains(s);
+  if (!s.household || !AUTO_CHAINS.some((c) => chains.includes(c))) return;
+  if (!s.items.some((it) => (it.product_ref && it.product_ref.startsWith('jumbo:')) || linkOf(it, 'Tottus'))) return;
   const last = Number(localStorage.getItem(AUTO_KEY) || 0);
   if (Date.now() - last < 20 * 3600 * 1000) return;
   localStorage.setItem(AUTO_KEY, String(Date.now()));
@@ -1061,6 +1264,11 @@ async function saveItem(form) {
     expires_on: fd.get('expires_on') || null,
     barcode: normalizeBarcode(fd.get('barcode')) || null,
   };
+  let meta = {};
+  try { meta = JSON.parse(fd.get('meta') || '{}') || {}; } catch { meta = {}; }
+  const every = Math.round(Number(fd.get('every_days')) || 0);
+  if (every > 0) meta.every_days = every; else delete meta.every_days;
+  item.meta = meta;
   let id = form.dataset.id;
   if (id) {
     await update(id, item);
@@ -1102,6 +1310,11 @@ document.addEventListener('click', async (e) => {
     case 'edit-from-detail': return openEditor(id);
     case 'zoom': return openZoom(el.dataset.src);
     case 'pick-result': {
+      if (el.dataset.store === 'tottus') {
+        const t = ui.tottusResults && ui.tottusResults[Number(el.dataset.index)];
+        if (t) openEditor(null, { ...itemFromTottus(t), prices: { Tottus: { price: t.price, list: t.list } } });
+        return undefined;
+      }
       const p = ui.searchResults && ui.searchResults[Number(el.dataset.index)];
       if (p) openEditor(null, { ...itemFromJumbo(p), price: p.price, list: p.list });
       return undefined;
@@ -1120,6 +1333,27 @@ document.addEventListener('click', async (e) => {
     case 'scan-manual': return onBarcode(editor.querySelector('[name="manual-code"]').value);
     case 'scan-bought': return act(async () => { editor.close(); await update(id, boughtPatch(item, null), 1); toast(`${item.name}: marcado como comprado`); });
     case 'scan-detail': return openDetail(id);
+    case 'back-detail': return openDetail(id);
+    case 'save-link': {
+      const p = parseProductLink(String(editor.querySelector('[name="store-url"]')?.value || ''));
+      if (!item || !p || !p.chain) return toast('Pega la dirección de la página del producto en Jumbo, Lider, Santa Isabel, Tottus, Unimarc, PedidosYa o Mercado Libre.');
+      return act(async () => {
+        const patch = { meta: withLink(item, p.chain, { url: p.url }) };
+        if (p.gtin && !item.barcode) patch.barcode = p.gtin;
+        await update(item.id, patch);
+        toast(`Enlace de ${p.chain} guardado`);
+        openDetail(item.id);
+      });
+    }
+    case 'tottus-link': return openTottusLink(id);
+    case 'tottus-pick': {
+      const t = ui.tottusResults && ui.tottusResults[Number(el.dataset.index)];
+      if (!t || !item) return undefined;
+      return act(async () => { await linkTottus(item, t); toast(`Vinculado con Tottus: ${formatCLP(t.price)}`); openDetail(id); });
+    }
+    case 'suggest-add': return act(() => update(id, { manual_list: true }));
+    case 'bulk-tottus': return act(() => bulkTottus());
+    case 'bulk-tottus-apply': return act(() => applyBulkTottus());
     case 'variant-switch':
     case 'variant-add': {
       const v = ui.variants && ui.variants[Number(el.dataset.index)];
@@ -1243,7 +1477,7 @@ document.addEventListener('submit', async (e) => {
       const text = String(fd.get('url') || '').trim();
       form.reset();
       if (/https?:\/\//.test(text)) return addFromLink(text);
-      return searchJumbo(text);
+      return searchStores(text);
     }
     case 'catalog-base': {
       const chosen = new Set(fd.getAll('base'));
@@ -1311,6 +1545,11 @@ document.addEventListener('change', async (e) => {
   if (el.dataset.input === 'min-discount') {
     ui.minDiscount = Number(el.value);
     localStorage.setItem('despensa-min-descuento', String(ui.minDiscount));
+    render();
+  }
+  if (el.dataset.input === 'predict-days') {
+    setListRules({ predictDays: Number(el.value) });
+    localStorage.setItem(PREDICT_KEY, String(listRules.predictDays));
     render();
   }
   if (el.dataset.input === 'receipt' && el.files[0]) {

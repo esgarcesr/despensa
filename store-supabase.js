@@ -187,7 +187,7 @@ export function createSupabaseStore(url, publishableKey) {
       const list = rows.map((r) => {
         const prev = data.prices.find((p) => p.item_id === r.item_id && p.chain === r.chain);
         const reg = r.regular_price == null ? null : Math.round(r.regular_price);
-        return { household_id: hid(), item_id: r.item_id, chain: r.chain, price: Math.round(r.price), regular_price: reg, source: 'jumbo', history: appendPriceHistory(prev && prev.history, r.price, reg) };
+        return { household_id: hid(), item_id: r.item_id, chain: r.chain, price: Math.round(r.price), regular_price: reg, source: r.source || 'jumbo', history: appendPriceHistory(prev && prev.history, r.price, reg), updated_at: new Date().toISOString() };
       });
       const saved = check(await sb.from('prices').upsert(list, { onConflict: 'item_id,chain' }).select()) || [];
       const keys = new Set(saved.map((p) => p.item_id + '|' + p.chain));
@@ -202,7 +202,7 @@ export function createSupabaseStore(url, publishableKey) {
     async importData(json) {
       const src = JSON.parse(json);
       if (!Array.isArray(src.items)) throw new Error('El archivo no es un respaldo de la despensa.');
-      const fields = ['name', 'section', 'category', 'emoji', 'level', 'min_level', 'quantity', 'min_quantity', 'unit', 'manual_list', 'note'];
+      const fields = ['name', 'section', 'category', 'emoji', 'level', 'min_level', 'quantity', 'min_quantity', 'unit', 'manual_list', 'note', 'meta', 'barcode', 'expires_on', 'image_url', 'product_ref'];
       for (const it of src.items) {
         const row = { household_id: hid() };
         for (const f of fields) if (it[f] !== undefined) row[f] = it[f];

@@ -18,7 +18,7 @@ export const SECTIONS = [
   { name: 'Otros', emoji: '📦' },
 ];
 
-export const CHAINS = ['Jumbo', 'Lider', 'Santa Isabel', 'Unimarc', 'Tottus'];
+export const CHAINS = ['Jumbo', 'Lider', 'Santa Isabel', 'Tottus', 'Unimarc', 'PedidosYa Market', 'Mercado Libre'];
 
 // Orden de pasillo por defecto para ordenar la lista de compras (idea de AnyList).
 export const CATEGORIES = [
@@ -77,8 +77,67 @@ export function priority(item) {
 
 // Paso automático de la despensa a la lista (idea de KitchenPal): todo lo que no está "ok",
 // más lo que alguien agregó a mano.
-export function isOnList(item) {
-  return Boolean(item.manual_list) || priority(item) !== 'ok';
+// Reglas automáticas (Ajustes): agregar lo que se acabaría pronto según las compras anteriores (Pantry Check)
+// y lo que se compra cada cierta cantidad de días (lista recurrente).
+export const listRules = { predictDays: 0 };
+export function setListRules(r) { Object.assign(listRules, r); }
+
+export function listReason(item, now = new Date()) {
+  if (item.manual_list) return 'manual';
+  const p = priority(item);
+  if (p !== 'ok') return p;
+  if (listRules.predictDays > 0) {
+    const pr = predictRunOut(item, now);
+    if (pr && pr.daysLeft <= listRules.predictDays) return 'prediccion';
+  }
+  const every = item.meta && Number(item.meta.every_days);
+  if (every > 0) {
+    const buys = (item.history || []).filter((e) => e.t === 'buy');
+    const last = buys.length ? new Date(buys[buys.length - 1].at) : (item.created_at ? new Date(item.created_at) : null);
+    if (last && (now - last) / 86400000 >= every) return 'recurrente';
+  }
+  return null;
+}
+
+export function isOnList(item, now = new Date()) {
+  return listReason(item, now) !== null;
+}
+
+// "Sueles comprar" (Listonic): lo que se ha comprado dos veces o más y ya va tocando, aunque no esté en la lista.
+export function suggestions(items, now = new Date(), n = 6) {
+  return items
+    .filter((it) => !isOnList(it, now))
+    .map((it) => {
+      const buys = (it.history || []).filter((e) => e.t === 'buy').map((e) => new Date(e.at).getTime()).sort((a, b) => a - b);
+      if (buys.length < 2) return null;
+      const gaps = buys.slice(1).map((t, i) => t - buys[i]);
+      const every = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      const since = now.getTime() - buys[buys.length - 1];
+      return every > 0 ? { item: it, ratio: since / every, everyDays: Math.max(1, Math.round(every / 86400000)) } : null;
+    })
+    .filter((x) => x && x.ratio >= 0.6)
+    .sort((a, b) => b.ratio - a.ratio)
+    .slice(0, n);
+}
+
+// Canasta repartida (Carriapp): cada producto en la tienda donde está más barato.
+export function splitBasket(items, prices, activeChains) {
+  const chains = new Set(activeChains);
+  const list = items.filter((it) => isOnList(it));
+  const byChain = new Map();
+  let total = 0;
+  let missing = 0;
+  for (const it of list) {
+    const ps = prices.filter((p) => p.item_id === it.id && chains.has(p.chain) && hasNumber(p.price));
+    if (!ps.length) { missing += 1; continue; }
+    const best = ps.reduce((a, b) => (Number(b.price) < Number(a.price) ? b : a));
+    if (!byChain.has(best.chain)) byChain.set(best.chain, { chain: best.chain, items: [], total: 0 });
+    const g = byChain.get(best.chain);
+    g.items.push(it);
+    g.total += Number(best.price);
+    total += Number(best.price);
+  }
+  return { groups: [...byChain.values()].sort((a, b) => b.total - a.total), total, missing, count: list.length };
 }
 
 export function groupByPriority(items) {
@@ -94,7 +153,7 @@ export function byName(a, b) {
 
 // Lista de compras agrupada por pasillo, en el orden de CATEGORIES.
 export function shoppingList(items) {
-  const onList = items.filter(isOnList);
+  const onList = items.filter((it) => isOnList(it));
   const groups = new Map();
   for (const it of onList) {
     const cat = it.category || guessCategory(it.section);
@@ -146,7 +205,7 @@ export function discountPct(p) {
 // Ofertas solo para lo que está en la lista (lo que se acaba o se agregó a mano).
 export function offersForList(items, prices, activeChains, minDiscountPct = 0) {
   const chains = new Set(activeChains);
-  const listIds = new Map(items.filter(isOnList).map((it) => [it.id, it]));
+  const listIds = new Map(items.filter((it) => isOnList(it)).map((it) => [it.id, it]));
   return prices
     .filter((p) => listIds.has(p.item_id) && chains.has(p.chain) && isOffer(p, minDiscountPct))
     .map((p) => ({ item: listIds.get(p.item_id), price: p, pct: discountPct(p) }))
@@ -155,7 +214,7 @@ export function offersForList(items, prices, activeChains, minDiscountPct = 0) {
 
 // Total estimado de la lista por supermercado (Listonic) y comparación (Carriapp).
 export function totalsByChain(items, prices, activeChains) {
-  const list = items.filter(isOnList);
+  const list = items.filter((it) => isOnList(it));
   return activeChains
     .map((chain) => {
       let total = 0;
@@ -250,8 +309,9 @@ export function guessSection(name) {
 const CHAIN_HOSTS = [
   [/(^|\.)jumbo\.cl$/, 'Jumbo'], [/(^|\.)lider\.cl$/, 'Lider'], [/(^|\.)santaisabel\.cl$/, 'Santa Isabel'],
   [/(^|\.)unimarc\.cl$/, 'Unimarc'], [/(^|\.)tottus\.cl$/, 'Tottus'],
+  [/(^|\.)pedidosya\.cl$/, 'PedidosYa Market'], [/(^|\.)mercadolibre\.cl$/, 'Mercado Libre'],
 ];
-const NOISE = new Set(['p', 'ip', 'product', 'products', 'producto', 'productos', 'sku', 'supermercado', 'catalogo', 'catalog', 'articulo', 'item', 'tottus-cl', 'es', 'cl']);
+const NOISE = new Set(['p', 'ip', 'product', 'products', 'producto', 'productos', 'sku', 'supermercado', 'catalogo', 'catalog', 'articulo', 'item', 'tottus-cl', 'es', 'cl', 'mlc', 'jm', 'up']);
 
 // Lee el nombre del producto desde la dirección de su página (la parte con palabras separadas por guiones).
 // No descarga la página: el navegador no deja leer otro sitio desde la app.
@@ -266,11 +326,95 @@ export function parseProductLink(text) {
     .filter((s) => s && !NOISE.has(s.toLowerCase()) && /[a-záéíóúñ]/i.test(s) && !/^[a-z]{0,3}\d{5,}$/i.test(s));
   if (!segments.length) return null;
   const best = segments.reduce((a, b) => (b.split(/[-_+]/).length > a.split(/[-_+]/).length ? b : a));
-  const words = best.replace(/\.html?$/i, '').split(/[-_+\s]+/).filter((w) => w && !/^\d{6,}$/.test(w));
+  const words = best.replace(/\.html?$/i, '').split(/[-_+\s]+/).filter((w) => w && !/^\d{6,}$/.test(w) && !/^(mlc|jm|up)$/i.test(w));
   if (words.length < 1 || !words.some((w) => /[a-záéíóúñ]{2,}/i.test(w))) return null;
   const lower = words.join(' ').toLowerCase();
   const name = lower.charAt(0).toUpperCase() + lower.slice(1);
-  return { name, chain: chainHit ? chainHit[1] : null, url: url.origin + url.pathname };
+  const out = { name, chain: chainHit ? chainHit[1] : null, url: url.origin + url.pathname };
+  // Lider pone el código de barras al final de la dirección: /ip/Leche-Entera-1-L/00780291000725
+  const lider = out.chain === 'Lider' && url.pathname.match(/\/ip\/[^/]+\/(\d{8,14})/);
+  if (lider) out.gtin = normalizeBarcode(lider[1]);
+  return out;
+}
+
+// Búsqueda de un producto en la página de cada tienda (se abre en el navegador o en la app de la tienda).
+const SEARCH_URLS = {
+  Jumbo: (q) => 'https://www.jumbo.cl/busqueda?ft=' + encodeURIComponent(q),
+  'Santa Isabel': (q) => 'https://www.santaisabel.cl/busqueda?ft=' + encodeURIComponent(q),
+  Lider: (q) => 'https://www.lider.cl/search?q=' + encodeURIComponent(q),
+  Tottus: (q) => 'https://www.tottus.cl/tottus-cl/buscar?Ntt=' + encodeURIComponent(q),
+  Unimarc: (q) => 'https://www.unimarc.cl/search?q=' + encodeURIComponent(q),
+  'Mercado Libre': (q) => 'https://listado.mercadolibre.cl/' + slugify(q),
+  // PedidosYa pide la dirección de entrega antes de buscar: se abre su página (o la app en el teléfono).
+  'PedidosYa Market': () => 'https://www.pedidosya.cl/',
+};
+export function storeSearchUrl(chain, name) {
+  const f = SEARCH_URLS[chain];
+  const q = tokens(name).slice(0, 5).join(' ') || String(name || '');
+  return f ? f(q) : null;
+}
+export function slugify(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+// ---------- Tottus ----------
+// Su búsqueda pública responde a otras páginas, así que la app puede leer nombre, foto y precios.
+const clp = (v) => {
+  const n = Number(String(Array.isArray(v) ? v[0] : v || '').replace(/[^\d]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+export function tottusProduct(r) {
+  if (!r || !r.productId) return null;
+  const prices = (r.prices || []).map((p) => ({ type: p.type, crossed: Boolean(p.crossed), value: clp(p.price) })).filter((p) => p.value);
+  const live = prices.filter((p) => !p.crossed);
+  const crossed = prices.filter((p) => p.crossed);
+  const price = live.length ? Math.min(...live.map((p) => p.value)) : null;
+  const list = crossed.length ? Math.max(...crossed.map((p) => p.value)) : null;
+  return {
+    id: String(r.productId), name: r.displayName || '', brand: r.brand || '', url: r.url || null,
+    img: (r.mediaUrls || [])[0] || null, price, list: list && price && list > price ? list : null,
+    format: r.measurements && r.measurements.format ? String(r.measurements.format) : '',
+  };
+}
+export function itemFromTottus(t, overrides = {}) {
+  const nice = String(t.name || '').trim();
+  const section = overrides.section || guessSection(nice);
+  return {
+    name: nice,
+    section,
+    category: overrides.category || guessCategory(section),
+    emoji: guessEmoji(nice, section),
+    level: 3,
+    min_level: 1,
+    image_url: t.img || null,
+    product_ref: 'tottus:' + t.id,
+    note: t.url || null,
+    meta: { links: { Tottus: { id: t.id, url: t.url, name: nice } } },
+  };
+}
+
+// Enlaces y datos extra de cada producto (columna meta): { links: { Tienda: { url, id, name } }, every_days }
+export function linkOf(item, chain) {
+  return item && item.meta && item.meta.links ? item.meta.links[chain] || null : null;
+}
+export function withLink(item, chain, link) {
+  const meta = { ...(item && item.meta ? item.meta : {}) };
+  meta.links = { ...(meta.links || {}) };
+  if (link) meta.links[chain] = link; else delete meta.links[chain];
+  return meta;
+}
+
+// Qué tienda emitió una boleta, para guardar sus precios.
+const RECEIPT_CHAINS = [
+  [/santa\s*isabel/i, 'Santa Isabel'], [/jumbo/i, 'Jumbo'], [/l[ií]der|walmart/i, 'Lider'],
+  [/tottus|falabella/i, 'Tottus'], [/unimarc|smu\b/i, 'Unimarc'], [/pedidos\s*ya/i, 'PedidosYa Market'],
+  [/mercado\s*libre|mercadolibre/i, 'Mercado Libre'],
+];
+export function detectReceiptChain(text) {
+  const head = String(text || '').slice(0, 1500);
+  const hit = RECEIPT_CHAINS.find(([re]) => re.test(head));
+  return hit ? hit[1] : null;
 }
 
 // ---------- Catálogo de Jumbo (catalog.json) ----------
@@ -340,9 +484,14 @@ export function parseReceiptText(text) {
     const lower = t.toLowerCase();
     return lower.charAt(0).toUpperCase() + lower.slice(1);
   };
-  const push = (name, qty) => {
+  const money = (t) => {
+    const m = String(t || '').match(/\$?\s*(\d{1,3}(?:[.,]\d{3})+|\d{3,6})\s*$/);
+    return m ? Number(m[1].replace(/[.,]/g, '')) : null;
+  };
+  const afterX = (t) => money(String(t).split(/[xX*]/).pop());
+  const push = (name, qty, price = null) => {
     const n = nice(name);
-    if ((n.match(/[a-záéíóúñ]/gi) || []).length >= 3) out.push({ name: n, qty: Math.max(1, Math.min(99, qty || 1)) });
+    if ((n.match(/[a-záéíóúñ]/gi) || []).length >= 3) out.push({ name: n, qty: Math.max(1, Math.min(99, qty || 1)), price: price && price > 0 ? price : null });
   };
   for (const raw of lines) {
     // Órdenes de compra en línea: "Leche Entera 1 L  Cantidad: 2  $2.200"
@@ -351,8 +500,11 @@ export function parseReceiptText(text) {
     if (NOT_ITEM.test(raw)) { pending = null; continue; }
     const q = raw.match(QTY_ONLY);
     if (q) {
-      if (pending) { push(pending, Number(q[1])); pending = null; }
-      else if (out.length && !out[out.length - 1].qtySet) { out[out.length - 1].qty = Number(q[1]); out[out.length - 1].qtySet = true; }
+      if (pending) { push(pending, Number(q[1]), afterX(raw)); pending = null; }
+      else if (out.length && !out[out.length - 1].qtySet) {
+        const last = out[out.length - 1];
+        last.qty = Number(q[1]); last.qtySet = true; last.price = afterX(raw) || last.price;
+      }
       continue;
     }
     if (WEIGHT_ONLY.test(raw) || /^[$\s\d.,-]+$/.test(raw)) {
@@ -361,17 +513,19 @@ export function parseReceiptText(text) {
     }
     // "DETERGENTE OMO 3L 3 X 8.990" o "2 LECHE COLUN 1L 2.200"
     const inline = raw.match(/^(.*[a-záéíóúñ].*?)\s+(\d{1,2})\s*[xX*]\s*\$?\s*[\d.,]+\s*$/i);
-    if (inline) { pending = null; push(inline[1], Number(inline[2])); out[out.length - 1] && (out[out.length - 1].qtySet = true); continue; }
+    if (inline) { pending = null; push(inline[1], Number(inline[2]), afterX(raw)); out[out.length - 1] && (out[out.length - 1].qtySet = true); continue; }
     if (PRICE_END.test(raw)) {
       const name = raw.replace(PRICE_END, '');
       const lead = name.match(/^(\d{1,2})\s+(?=[a-záéíóúñ])/i);
+      const qty = lead ? Number(lead[1]) : 1;
+      const total = money(raw);
       pending = null;
-      push(lead ? name.slice(lead[0].length) : name, lead ? Number(lead[1]) : 1);
+      push(lead ? name.slice(lead[0].length) : name, qty, total ? Math.round(total / qty) : null);
       continue;
     }
     pending = raw; // puede ser el nombre de un producto con su precio en la línea siguiente
   }
-  return out.map(({ name, qty }) => ({ name, qty }));
+  return out.map(({ name, qty, price }) => ({ name, qty, price: price || null }));
 }
 
 // Sección y pasillo de la app a partir de las categorías de Jumbo.

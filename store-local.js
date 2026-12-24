@@ -1,6 +1,8 @@
 // Modo local: guarda todo en este navegador. Sirve para probar la app sin cuentas.
 // No se comparte con nadie; para compartir se usa store-supabase.js.
 
+import { appendPriceHistory } from './logic.js';
+
 const KEY = 'despensa-local-v1';
 
 const uid = () =>
@@ -76,20 +78,23 @@ export function createLocalStore() {
       save();
     },
     async setPrice(itemId, chain, price, regularPrice) {
+      const prev = state.prices.find((p) => p.item_id === itemId && p.chain === chain);
       state.prices = state.prices.filter((p) => !(p.item_id === itemId && p.chain === chain));
       if (price !== null && price !== '' && price !== undefined) {
+        const reg = regularPrice === '' || regularPrice == null ? null : Number(regularPrice);
         state.prices.push({
           id: uid(), household_id: state.household.id, item_id: itemId, chain,
-          price: Number(price), regular_price: regularPrice === '' || regularPrice == null ? null : Number(regularPrice),
-          source: 'manual', updated_at: now(),
+          price: Number(price), regular_price: reg,
+          source: 'manual', updated_at: now(), history: appendPriceHistory(prev && prev.history, price, reg),
         });
       }
       save();
     },
     async setPrices(rows) {
       for (const r of rows) {
+        const prev = state.prices.find((p) => p.item_id === r.item_id && p.chain === r.chain);
         state.prices = state.prices.filter((p) => !(p.item_id === r.item_id && p.chain === r.chain));
-        state.prices.push({ id: uid(), household_id: state.household.id, item_id: r.item_id, chain: r.chain, price: Number(r.price), regular_price: r.regular_price == null ? null : Number(r.regular_price), source: 'jumbo', updated_at: now() });
+        state.prices.push({ id: uid(), household_id: state.household.id, item_id: r.item_id, chain: r.chain, price: Number(r.price), regular_price: r.regular_price == null ? null : Number(r.regular_price), source: 'jumbo', updated_at: now(), history: appendPriceHistory(prev && prev.history, r.price, r.regular_price) });
       }
       save();
     },

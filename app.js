@@ -6,7 +6,18 @@ import {
   bestPrice, pricesFor, isOffer, discountPct, formatCLP, byName,
   missingBaseProducts, guessSection, parseProductLink, BASE_PRODUCTS,
   imageAt, refOf, catalogByRef, catalogBySlug, jumboSlug, bestMatch, parseReceiptText, itemFromJumbo, tokens,
+  withEvents, predictRunOut, expiryStatus, priceStats, isLowestSeen, matchRecipes, weeklySummary, summaryText,
+  normalizeBarcode, catalogByBarcode,
 } from './logic.js';
+
+const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.23.0/umd/index.min.js';
+const AUTO_KEY = 'despensa-auto-jumbo';
+
+// Todo cambio de un producto pasa por aquí para registrar compras y agotados (predicción y resumen semanal).
+async function update(id, patch, boughtQty) {
+  const item = store.getState().items.find((x) => x.id === id);
+  return store.updateItem(id, withEvents(item, patch, new Date().toISOString(), boughtQty));
+}
 
 const zoomDlg = document.querySelector('#zoom');
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/';
@@ -78,6 +89,7 @@ async function start() {
     showError(e);
   }
   render();
+  if (!ui.autoTried && store.getState().household) { ui.autoTried = true; setTimeout(autoJumbo, 1500); }
   handleSharedLink();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
@@ -144,6 +156,7 @@ async function onStoreChange(info = {}) {
   }
   if (info.fromOther) notifyOther(info);
   render();
+  if (!ui.autoTried && store.getState().household) { ui.autoTried = true; setTimeout(autoJumbo, 1500); }
 }
 
 // Aviso de cambios del otro miembro (idea de Bring!). Funciona con la app abierta o recién minimizada.
@@ -287,10 +300,16 @@ function itemRow(it, s, opts = {}) {
     ${thumb(it)}
     <div class="info" data-action="detail" data-id="${esc(it.id)}">
       <div class="name">${esc(it.name)}</div>
-      <div class="meta">${esc(opts.showSection ? it.section : (it.category || guessCategory(it.section)))}${best ? ` · ${formatCLP(best.price)} en ${esc(best.chain)}` : ''}${offer ? ` <span class="badge offer">-${discountPct(best)}%</span>` : ''}</div>
+      <div class="meta">${esc(opts.showSection ? it.section : (it.category || guessCategory(it.section)))}${best ? ` · ${formatCLP(best.price)} en ${esc(best.chain)}` : ''}${offer ? ` <span class="badge offer">-${discountPct(best)}%</span>` : ''}${best && isLowestSeen(best) ? ' <span class="badge offer">precio más bajo</span>' : ''}${itemBadges(it)}</div>
     </div>
     ${tracksQty ? qtyControls(it) : levelButtons(it)}
   </div>`;
+}
+
+function itemBadges(it) {
+  const ex = expiryStatus(it);
+  const pr = Number(it.level) > 0 ? predictRunOut(it) : null;
+  return `${ex ? ` <span class="badge ${ex.kind === 'semana' ? 'pronto' : 'ya'}">${esc(ex.label)}</span>` : ''}${pr && pr.daysLeft <= 5 ? ` <span class="badge">${pr.daysLeft <= 0 ? 'Debería estar por acabarse' : `Se acaba en ~${pr.daysLeft} d`}</span>` : ''}`;
 }
 
 // Foto del producto (se amplía al tocarla) o su ícono.
@@ -315,7 +334,20 @@ function renderHome(s) {
       <h2>${title} <span class="count">${list.length}</span></h2>
       ${list.length ? list.map((it) => itemRow(it, s, { showSection: true })).join('') : '<p class="empty">Nada aquí.</p>'}
     </section>`;
+  const sum = weeklySummary(s.items, s.prices, activeChains(s));
+  const recipes = matchRecipes(s.items);
+  const ready = recipes.filter((r) => r.ready).length;
   return `
+    <section class="card week">
+      <h2>Esta semana</h2>
+      <p class="meta">${sum.bought.length} compras · ${sum.ranOut.length} agotados${sum.priced ? ` · gasto estimado ${formatCLP(sum.spend)}` : ''}</p>
+      <div class="row">
+        <button data-action="open-summary">Ver resumen semanal</button>
+        <button data-action="open-recipes">🍳 Recetas${ready ? ` (${ready} listas)` : ''}</button>
+      </div>
+    </section>
+    ${sum.expiring.length ? `<section class="block ya"><h2>Vence pronto <span class="count">${sum.expiring.length}</span></h2>${sum.expiring.map((x) => itemRow(x.item, s, { showSection: true })).join('')}</section>` : ''}
+    ${sum.soon.length ? `<section class="block pronto"><h2>Se acabaría esta semana <span class="count">${sum.soon.length}</span></h2>${sum.soon.map((x) => itemRow(x.item, s, { showSection: true })).join('')}</section>` : ''}
     ${offers.length ? `<section class="card offers-strip">
       <h2>🏷️ Ofertas de lo que te falta</h2>
       ${offers.map((o) => `<div class="offer-line"><span>${esc(o.item.emoji || guessEmoji(o.item.name, o.item.section))} ${esc(o.item.name)}</span><span>${formatCLP(o.price.price)} en ${esc(o.price.chain)} <span class="badge offer">-${o.pct}%</span></span></div>`).join('')}
@@ -345,7 +377,10 @@ function renderPantry(s) {
       <input name="url" autocomplete="off" placeholder="Buscar en Jumbo o pegar un enlace" required>
       <button>Buscar</button>
     </form>
-    <label class="button receipt-btn">📄 Subir boleta, factura u orden<input type="file" accept="image/*,application/pdf" data-input="receipt" hidden></label>
+    <div class="row two">
+      <button data-action="scan">📷 Escanear código</button>
+      <label class="button receipt-btn">📄 Subir boleta<input type="file" accept="image/*,application/pdf" data-input="receipt" hidden></label>
+    </div>
     <div class="searchbar"><input type="search" data-input="search" placeholder="Buscar producto" value="${esc(ui.search)}"></div>
     <div class="chips">
       <button class="chip${ui.section === '' ? ' on' : ''}" data-action="section" data-section="">Todo</button>
@@ -408,13 +443,13 @@ function renderOffers(s) {
     </section>
     <section class="card">
       <h2>Precios de lo que falta</h2>
-      <p class="hint">En esta versión los precios se anotan a mano (precio de hoy y precio normal), por ejemplo al revisar el sitio o el folleto. La lectura automática de Jumbo, Lider, Santa Isabel, Unimarc y Tottus queda para la próxima versión.</p>
+      <p class="hint">Los productos que vienen de Jumbo actualizan su precio solos una vez al día al abrir la app. Lider, Santa Isabel, Unimarc y Tottus se anotan a mano (precio de hoy y precio normal). Cada precio queda en el historial del producto.</p>
       ${!chains.length ? '<p class="hint">Primero elige tus supermercados en Ajustes.</p>' : ''}
       ${chains.length ? listed.map((it) => {
         const ps = pricesFor(s.prices, it.id).filter((p) => chains.includes(p.chain));
         return `<div class="price-row" data-action="edit" data-id="${esc(it.id)}">
           <span>${esc(it.emoji || guessEmoji(it.name, it.section))} ${esc(it.name)}</span>
-          <span class="meta">${ps.length ? ps.map((p) => `${esc(p.chain)} ${formatCLP(p.price)}`).join(' · ') : 'Sin precios · tocar para anotar'}</span>
+          <span class="meta">${ps.length ? ps.map((p) => `${esc(p.chain)} ${formatCLP(p.price)}${isLowestSeen(p) ? ' ⬇︎' : ''}`).join(' · ') : 'Sin precios · tocar para anotar'}</span>
         </div>`;
       }).join('') || '<p class="empty">La lista está vacía.</p>' : ''}
     </section>`;
@@ -444,7 +479,7 @@ function renderSettings(s) {
       <button data-action="open-base">Elegir productos de la lista base</button>
       ${chains.includes('Jumbo') ? `<h3>Precios de Jumbo</h3>
       <button data-action="jumbo-prices">Actualizar precios de Jumbo</button>
-      <p class="hint">Lee el precio de hoy y el normal de los productos que vienen de Jumbo, y marca las ofertas.</p>` : ''}
+      <p class="hint">Se hace solo una vez al día al abrir la app. Lee el precio de hoy y el normal de los productos que vienen de Jumbo, guarda el historial y avisa las ofertas de lo que falta.</p>` : ''}
       <p class="hint">Datos e imágenes de productos: Jumbo.cl.</p>
     </section>
     <section class="card">
@@ -511,6 +546,10 @@ function openEditor(id, prefill = {}) {
         <label>Unidad <input name="unit" value="${esc(it ? it.unit || '' : '')}" placeholder="un, kg, L" class="short"></label>
       </div>
     </details>
+    <div class="row">
+      <label>Vence el <input name="expires_on" type="date" value="${esc(it ? it.expires_on || '' : prefill.expires_on || '')}"></label>
+      <label>Código de barras <input name="barcode" inputmode="numeric" value="${esc(it ? it.barcode || '' : prefill.barcode || '')}" class="short"></label>
+    </div>
     <label>Nota o enlace <input name="note" value="${esc(it ? it.note || '' : prefill.note || '')}" placeholder="Marca, tamaño o dirección del producto"></label>
     <label class="check"><input type="checkbox" name="manual_list"${it && it.manual_list ? ' checked' : ''}> Dejar en la lista aunque haya stock</label>
     ${chains.length ? `<fieldset><legend>Precios (CLP)</legend>
@@ -549,7 +588,14 @@ async function openDetail(id) {
       <tbody>${nutri.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
     ${!c && it.product_ref ? '<p class="hint">La descripción y la tabla nutricional están disponibles para los 300 productos de la lista base.</p>' : ''}
     ${!it.product_ref ? '<p class="hint">Este producto no está vinculado a Jumbo, así que no tiene foto ni ficha. Puedes buscarlo en Jumbo desde la pestaña Despensa.</p>' : ''}
-    ${ps.length ? `<h3>Precios</h3>${ps.map((p) => `<div class="total-line"><span>${esc(p.chain)}</span><span>${formatCLP(p.price)}${p.regular_price > p.price ? ` <s>${formatCLP(p.regular_price)}</s>` : ''}</span></div>`).join('')}` : ''}
+    ${detailStatus(it)}
+    ${ps.length ? `<h3>Precios</h3>${ps.map((p) => {
+      const st = priceStats(p.history);
+      return `<div class="total-line"><span>${esc(p.chain)}</span><span>${formatCLP(p.price)}${p.regular_price > p.price ? ` <s>${formatCLP(p.regular_price)}</s>` : ''}${isLowestSeen(p) ? ' <span class="badge offer">más bajo</span>' : ''}</span></div>
+        ${st && st.count > 1 ? `<div class="price-hist">${(p.history || []).slice(-8).map((h) => `<span title="${esc(String(h.at).slice(0, 10))}">${esc(String(h.at).slice(5, 10).split('-').reverse().join('/'))} ${formatCLP(h.price)}</span>`).join('')}</div>
+        <p class="hint">Desde ${esc(st.since.split('-').reverse().join('/'))}: mínimo ${formatCLP(st.min)}, promedio ${formatCLP(st.avg)}, máximo ${formatCLP(st.max)}.</p>` : ''}`;
+    }).join('')}` : ''}
+    <div data-variants></div>
     ${it.note ? `<p class="meta">${/^https?:\/\//.test(it.note) ? `<a href="${esc(it.note)}" target="_blank" rel="noopener">Ver en el supermercado</a>` : esc(it.note)}</p>` : ''}
     ${c ? '<p class="hint">Datos e imágenes: Jumbo.cl</p>' : ''}
     <div class="row actions">
@@ -559,6 +605,45 @@ async function openDetail(id) {
   </form>`;
   ui.detailId = id;
   if (!editor.open) editor.showModal();
+  loadVariants(it, c);
+}
+
+function detailStatus(it) {
+  const ex = expiryStatus(it);
+  const pr = predictRunOut(it);
+  const buys = (it.history || []).filter((e) => e.t === 'buy');
+  const parts = [];
+  if (ex) parts.push(`<span class="badge ${ex.kind === 'semana' ? 'pronto' : 'ya'}">${esc(ex.label)}</span>`);
+  else if (it.expires_on) parts.push(`Vence el ${esc(String(it.expires_on).split('-').reverse().join('/'))}`);
+  if (pr) parts.push(`Se compra cada ~${pr.everyDays} días; ${pr.daysLeft <= 0 ? 'debería estar por acabarse' : `se acabaría el ${esc(pr.date.split('-').reverse().join('/'))}`}`);
+  else if (buys.length) parts.push('Con una compra más podré estimar cuándo se acaba');
+  if (buys.length) parts.push(`Última compra: ${esc(String(buys[buys.length - 1].at).slice(0, 10).split('-').reverse().join('/'))}`);
+  return parts.length ? `<p class="meta">${parts.join(' · ')}</p>` : '';
+}
+
+// Otros formatos del mismo producto (tamaño, sabor, color): del catálogo o buscando en Jumbo.
+async function loadVariants(it, c) {
+  const box = editor.querySelector('[data-variants]');
+  if (!box || !it.product_ref) return;
+  let list = c && c.variants ? c.variants : null;
+  if (!list) {
+    const base = tokens(it.name);
+    if (!base.length) return;
+    box.innerHTML = '<p class="hint">Buscando otros formatos…</p>';
+    const res = await jumboSearch(base.slice(0, 3).join(' '), 30).catch(() => []);
+    const self = res.find((p) => 'jumbo:' + p.slug === it.product_ref);
+    const brand = self ? (self.brand || '').toLowerCase() : '';
+    list = res.filter((p) => 'jumbo:' + p.slug !== it.product_ref && tokens(p.name)[0] === base[0]
+      && (brand ? (p.brand || '').toLowerCase() === brand : tokens(p.name).filter((t) => base.includes(t)).length >= 2)).slice(0, 8);
+  }
+  if (!editor.open || ui.detailId !== it.id) return;
+  ui.variants = list;
+  box.innerHTML = list.length ? `<h3>Otros formatos</h3>${list.map((v, i) => `<div class="result-row">
+      ${v.img ? `<button type="button" class="thumb" data-action="zoom" data-src="${esc(imageAt(v.img, 750))}"><img src="${esc(imageAt(v.img, 250))}" alt="" loading="lazy"></button>` : ''}
+      <div class="info"><div class="name wrap">${esc(v.name)}</div><div class="meta">${v.price ? formatCLP(v.price) : ''}${v.list > v.price ? ` <s>${formatCLP(v.list)}</s>` : ''}</div></div>
+      <button type="button" data-action="variant-switch" data-index="${i}" data-id="${esc(it.id)}">Cambiar</button>
+      <button type="button" data-action="variant-add" data-index="${i}" data-id="${esc(it.id)}">＋</button>
+    </div>`).join('')}<p class="hint">"Cambiar" reemplaza este producto por ese formato; "＋" lo agrega aparte.</p>` : '';
 }
 
 async function openBase() {
@@ -595,13 +680,17 @@ function openCatalogBase(s, cat) {
       ${sections.map((sec) => `<button type="button" class="chip" data-action="base-sec" data-section="${esc(sec)}">${esc(sec)}</button>`).join('')}
     </div>
     <div class="base-list">
-      ${avail.map((p) => `<label class="base-row" data-section="${esc(p.section)}" data-text="${esc(tokens(p.name).join(' '))}">
-        <input type="checkbox" name="base" value="${esc(p.slug)}">
+      ${avail.map((p) => `<div class="base-row" data-section="${esc(p.section)}" data-text="${esc(tokens([p.name].concat((p.variants || []).map((v) => v.name)).join(' ')).join(' '))}">
+        <label class="base-pick"><input type="checkbox" name="base" value="${esc(p.slug)}">
         <img src="${esc(imageAt(p.img, 250))}" alt="" loading="lazy">
-        <span>${esc(p.name)}</span>
-      </label>`).join('')}
+        <span>${esc(p.name)}</span></label>
+        ${p.variants && p.variants.length ? `<select name="fmt:${esc(p.slug)}" aria-label="Formato de ${esc(p.name)}">
+          <option value="">Este formato</option>
+          ${p.variants.map((v, i) => `<option value="${i}">${esc(v.name)}</option>`).join('')}
+        </select>` : ''}
+      </div>`).join('')}
     </div>
-    <p class="hint">Quedan como "Lleno"; después baja el nivel de lo que tengas poco. Datos e imágenes: Jumbo.cl</p>
+    <p class="hint">Quedan como "Lleno"; después baja el nivel de lo que tengas poco. Si un producto tiene otros tamaños, sabores o colores, elige el formato en su menú. Datos e imágenes: Jumbo.cl</p>
     <div class="row actions">
       <button type="button" data-action="close-editor">Cancelar</button>
       <button class="primary" data-base-count>Agregar 0</button>
@@ -621,7 +710,7 @@ function filterBase() {
 }
 
 // Precios de hoy en Jumbo para los productos vinculados (consulta en vivo, uno por uno).
-async function refreshJumboPrices(onlyIds = null) {
+async function refreshJumboPrices(onlyIds = null, quiet = false) {
   const s = store.getState();
   const linked = s.items.filter((it) => it.product_ref && it.product_ref.startsWith('jumbo:') && (!onlyIds || onlyIds.includes(it.id)));
   if (!linked.length) return toast('No hay productos vinculados a Jumbo.');
@@ -638,6 +727,18 @@ async function refreshJumboPrices(onlyIds = null) {
   }
   $('#sync').textContent = '';
   if (rows.length) await store.setPrices(rows);
+  const now = store.getState();
+  const needed = offersForList(now.items, now.prices, ['Jumbo'], ui.minDiscount);
+  if (quiet) {
+    if (needed.length) {
+      const msg = `Ofertas en Jumbo de lo que falta: ${needed.slice(0, 3).map((o) => o.item.name).join(', ')}${needed.length > 3 ? '…' : ''}`;
+      toast(msg);
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try { new Notification('Despensa', { body: msg, icon: 'icon-192.png' }); } catch { /* algunos navegadores solo avisan desde el service worker */ }
+      }
+    }
+    return;
+  }
   toast(`Precios de Jumbo actualizados: ${rows.length} de ${linked.length}${offers ? `, ${offers} en oferta` : ''}.`);
 }
 
@@ -764,7 +865,7 @@ async function applyReceipt(form) {
       if (!pantry) { const mc = bestMatch(name, cat); cp = mc ? mc.item : null; }
     }
     if (pantry) {
-      await store.updateItem(pantry.id, boughtPatch(pantry, qty));
+      await update(pantry.id, boughtPatch(pantry, qty), qty);
       updated++;
     } else if (cp) {
       news.push(itemFromJumbo(cp));
@@ -775,6 +876,163 @@ async function applyReceipt(form) {
   }
   if (news.length) await store.addItems(news);
   toast(`Boleta: ${updated} actualizados y ${news.length} nuevos en la despensa.`);
+}
+
+// ---------- Resumen semanal ----------
+function openSummary() {
+  const s = store.getState();
+  const sum = weeklySummary(s.items, s.prices, activeChains(s));
+  const names = (arr) => [...new Set(arr.map((x) => x.item.name))];
+  const list = (title, arr) => `<h3>${title} <span class="count">${arr.length}</span></h3>${arr.length ? `<p>${arr.map(esc).join(', ')}</p>` : '<p class="empty">Nada.</p>'}`;
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>Resumen de los últimos 7 días</h2>
+    ${list('Comprado', names(sum.bought))}
+    ${list('Se acabó', names(sum.ranOut))}
+    ${list('Vence pronto', sum.expiring.map((x) => `${x.item.name} (${x.st.label.toLowerCase()})`))}
+    ${list('Se acabaría esta semana', sum.soon.map((x) => `${x.item.name} (~${Math.max(0, x.p.daysLeft)} d)`))}
+    ${sum.priced ? `<p><b>Gasto estimado:</b> ${formatCLP(sum.spend)} <span class="hint">(${sum.priced} compras con precio anotado)</span></p>` : '<p class="hint">Anota precios para estimar el gasto.</p>'}
+    <p class="hint">Se arma con lo que ambos marcan como comprado o agotado.</p>
+    <div class="row actions">
+      <button type="button" data-action="close-editor">Cerrar</button>
+      <button type="button" class="primary" data-action="share-summary">Compartir</button>
+    </div>
+  </form>`;
+  editor.showModal();
+}
+
+async function shareSummary() {
+  const s = store.getState();
+  const text = summaryText(weeklySummary(s.items, s.prices, activeChains(s)), s.household.name);
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Resumen semanal', text }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast('Resumen copiado'); } catch { toast('No se pudo copiar el resumen'); }
+}
+
+// ---------- Recetas ----------
+function openRecipes() {
+  const s = store.getState();
+  const r = matchRecipes(s.items);
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>Recetas con lo que hay</h2>
+    ${r.map((x) => `<details class="recipe${x.ready ? ' ready' : ''}">
+      <summary><b>${esc(x.name)}</b> <span class="meta">${x.ready ? '✅ tienes todo' : `falta ${x.missing.map(esc).join(', ')}`}</span></summary>
+      <p>${esc(x.steps)}</p>
+      ${x.extras.length ? `<p class="hint">También tienes: ${x.extras.map(esc).join(', ')}.</p>` : ''}
+      ${x.missing.length ? `<button type="button" data-action="recipe-missing" data-names="${esc(x.missing.join('|'))}">Agregar lo que falta a la lista</button>` : ''}
+    </details>`).join('')}
+    <p class="hint">Recetas caseras básicas; se cuentan solo los productos que no están agotados.</p>
+    <div class="row actions"><button type="button" data-action="close-editor">Cerrar</button></div>
+  </form>`;
+  editor.showModal();
+}
+
+async function addMissing(names) {
+  const s = store.getState();
+  const plainName = (n) => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let added = 0;
+  for (const n of names) {
+    const existing = s.items.find((it) => plainName(it.name).includes(plainName(n)));
+    if (existing) await update(existing.id, { manual_list: true });
+    else {
+      const name = n.charAt(0).toUpperCase() + n.slice(1);
+      const section = guessSection(name);
+      await store.addItem({ name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 0, min_level: 1, manual_list: true });
+    }
+    added++;
+  }
+  toast(`${added} agregados a la lista de compras`);
+}
+
+// ---------- Escáner de código de barras ----------
+let scanStop = null;
+async function openScanner() {
+  editor.innerHTML = `<form method="dialog" data-form="none" class="scanner">
+    <h2>Escanear código de barras</h2>
+    <video playsinline muted></video>
+    <p class="hint" data-scan-msg>Apunta la cámara al código del envase.</p>
+    <form-row class="row"><input name="manual-code" inputmode="numeric" placeholder="o escribe el número"><button type="button" data-action="scan-manual">Buscar</button></form-row>
+    <div class="row actions"><button type="button" data-action="close-editor">Cerrar</button></div>
+  </form>`;
+  editor.showModal();
+  const video = editor.querySelector('video');
+  const msg = editor.querySelector('[data-scan-msg]');
+  try {
+    if ('BarcodeDetector' in window) {
+      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      video.srcObject = stream;
+      await video.play();
+      let alive = true;
+      scanStop = () => { alive = false; stream.getTracks().forEach((t) => t.stop()); };
+      const loop = async () => {
+        if (!alive || !editor.open) return scanStop && scanStop();
+        try {
+          const codes = await det.detect(video);
+          if (codes.length) { scanStop(); return onBarcode(codes[0].rawValue); }
+        } catch { /* cuadro sin código */ }
+        setTimeout(loop, 250);
+      };
+      loop();
+    } else {
+      if (!window.ZXing) await loadScript(ZXING);
+      const reader = new window.ZXing.BrowserMultiFormatReader();
+      scanStop = () => reader.reset();
+      reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, video, (result) => {
+        if (result) { scanStop(); onBarcode(result.getText()); }
+      });
+    }
+  } catch (e) {
+    msg.textContent = 'No se pudo abrir la cámara. Revisa el permiso de cámara del navegador, o escribe el número.';
+  }
+}
+
+async function onBarcode(raw) {
+  const code = normalizeBarcode(raw);
+  if (scanStop) { scanStop(); scanStop = null; }
+  if (!code) return toast('No reconocí ese código');
+  const s = store.getState();
+  const cat = await loadCatalog();
+  const mine = s.items.find((it) => normalizeBarcode(it.barcode) === code)
+    || s.items.find((it) => { const c = catalogByRef(cat, it.product_ref); return c && normalizeBarcode(c.gtin) === code; });
+  if (mine) {
+    editor.innerHTML = `<form method="dialog" data-form="none">
+      <h2>${esc(mine.name)}</h2>
+      <p class="meta">Ya está en tu despensa (código ${esc(code)}).</p>
+      <div class="row actions">
+        <button type="button" data-action="scan-detail" data-id="${esc(mine.id)}">Ver ficha</button>
+        <button type="button" class="primary" data-action="scan-bought" data-id="${esc(mine.id)}">Lo compré</button>
+      </div>
+    </form>`;
+    if (!editor.open) editor.showModal();
+    return undefined;
+  }
+  const c = catalogByBarcode(cat, code);
+  if (c) return openEditor(null, { ...itemFromJumbo(c), barcode: code, price: c.price, list: c.list });
+  // Open Food Facts: base de datos abierta de productos por código de barras.
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,image_front_small_url,categories`);
+    const j = await r.json();
+    if (j && j.product && j.product.product_name) {
+      const name = [j.product.product_name, (j.product.brands || '').split(',')[0]].filter(Boolean).join(' ').trim();
+      const section = guessSection(name + ' ' + (j.product.categories || ''));
+      return openEditor(null, { name, section, barcode: code, image_url: j.product.image_front_small_url || null, note: 'Datos: Open Food Facts' });
+    }
+  } catch { /* sin conexión */ }
+  toast('Código nuevo: escribe el nombre del producto');
+  return openEditor(null, { barcode: code });
+}
+
+// ---------- Ofertas automáticas de Jumbo ----------
+// Una vez al día, al abrir la app, actualiza los precios de los productos vinculados a Jumbo.
+async function autoJumbo() {
+  const s = store.getState();
+  if (!s.household || !activeChains(s).includes('Jumbo')) return;
+  if (!s.items.some((it) => it.product_ref && it.product_ref.startsWith('jumbo:'))) return;
+  const last = Number(localStorage.getItem(AUTO_KEY) || 0);
+  if (Date.now() - last < 20 * 3600 * 1000) return;
+  localStorage.setItem(AUTO_KEY, String(Date.now()));
+  try { await refreshJumboPrices(null, true); } catch { /* se intenta mañana */ }
 }
 
 function num(v) {
@@ -800,10 +1058,12 @@ async function saveItem(form) {
     note: (fd.get('note') || '').trim() || null,
     image_url: fd.get('image_url') || null,
     product_ref: fd.get('product_ref') || null,
+    expires_on: fd.get('expires_on') || null,
+    barcode: normalizeBarcode(fd.get('barcode')) || null,
   };
   let id = form.dataset.id;
   if (id) {
-    await store.updateItem(id, item);
+    await update(id, item);
   } else {
     await store.addItem(item);
     const created = store.getState().items.filter((x) => x.name === name).pop();
@@ -852,8 +1112,32 @@ document.addEventListener('click', async (e) => {
       return filterBase();
     }
     case 'jumbo-prices': return act(() => refreshJumboPrices());
+    case 'open-summary': return openSummary();
+    case 'share-summary': return shareSummary();
+    case 'open-recipes': return openRecipes();
+    case 'recipe-missing': return act(() => addMissing(el.dataset.names.split('|')));
+    case 'scan': return openScanner();
+    case 'scan-manual': return onBarcode(editor.querySelector('[name="manual-code"]').value);
+    case 'scan-bought': return act(async () => { editor.close(); await update(id, boughtPatch(item, null), 1); toast(`${item.name}: marcado como comprado`); });
+    case 'scan-detail': return openDetail(id);
+    case 'variant-switch':
+    case 'variant-add': {
+      const v = ui.variants && ui.variants[Number(el.dataset.index)];
+      if (!v || !item) return undefined;
+      const fromJ = itemFromJumbo({ ...v, section: item.section, category: item.category });
+      if (el.dataset.action === 'variant-add') {
+        editor.close();
+        return openEditor(null, { ...fromJ, price: v.price, list: v.list });
+      }
+      return act(async () => {
+        await update(id, { name: fromJ.name, image_url: fromJ.image_url, product_ref: fromJ.product_ref, note: fromJ.note, emoji: fromJ.emoji });
+        if (v.price && activeChains(s).includes('Jumbo')) await store.setPrices([{ item_id: id, chain: 'Jumbo', price: v.price, regular_price: v.list > v.price ? v.list : null }]);
+        toast('Formato cambiado');
+        openDetail(id);
+      });
+    }
     case 'level': return act(async () => {
-      await store.updateItem(id, { level: Number(el.dataset.level) });
+      await update(id, { level: Number(el.dataset.level) });
       if (editor.open && editor.querySelector('.detail')) openDetail(id);
     });
     case 'qty': {
@@ -861,7 +1145,7 @@ document.addEventListener('click', async (e) => {
       const patch = { quantity: q };
       if (q === 0) patch.level = 0;
       else if (Number(item.level) === 0) patch.level = 3;
-      return act(() => store.updateItem(id, patch));
+      return act(() => update(id, patch));
     }
     case 'bought': {
       let qty = null;
@@ -870,7 +1154,7 @@ document.addEventListener('click', async (e) => {
         if (answer === null) return;
         qty = Number(answer.replace(',', '.')) || 0;
       }
-      return act(() => store.updateItem(id, boughtPatch(item, qty)));
+      return act(() => update(id, boughtPatch(item, qty), qty === null ? 1 : qty));
     }
     case 'toggle-ok': ui.showOk = !ui.showOk; return render();
     case 'section': ui.section = el.dataset.section; return render();
@@ -952,7 +1236,7 @@ document.addEventListener('submit', async (e) => {
       const name = fd.get('name').trim();
       const existing = s.items.find((x) => x.name.toLowerCase() === name.toLowerCase());
       form.reset();
-      if (existing) return act(() => store.updateItem(existing.id, { manual_list: true }));
+      if (existing) return act(() => update(existing.id, { manual_list: true }));
       return act(() => store.addItem({ name, section: 'Otros', category: 'Otros', level: 0, min_level: 1, emoji: guessEmoji(name, 'Otros'), manual_list: true }));
     }
     case 'link': {
@@ -964,7 +1248,11 @@ document.addEventListener('submit', async (e) => {
     case 'catalog-base': {
       const chosen = new Set(fd.getAll('base'));
       const cat = await loadCatalog();
-      const rows = cat.filter((p) => chosen.has(p.slug)).map((p) => itemFromJumbo(p));
+      const rows = cat.filter((p) => chosen.has(p.slug)).map((p) => {
+        const fmt = fd.get('fmt:' + p.slug);
+        const v = fmt !== null && fmt !== '' && p.variants ? p.variants[Number(fmt)] : null;
+        return v ? itemFromJumbo({ ...v, section: p.section, category: p.category }) : itemFromJumbo(p);
+      });
       editor.close();
       if (!rows.length) return undefined;
       return act(async () => {
@@ -1037,8 +1325,9 @@ document.addEventListener('change', async (e) => {
 });
 
 zoomDlg.addEventListener('click', () => zoomDlg.close());
+editor.addEventListener('close', () => { if (scanStop) { scanStop(); scanStop = null; } });
 
 // Para las pruebas automáticas: leer texto de boleta sin pasar por el lector de fotos.
-window.__despensa = { importReceiptText, loadCatalog };
+window.__despensa = { importReceiptText, loadCatalog, onBarcode };
 
 start();

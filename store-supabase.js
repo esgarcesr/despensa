@@ -2,6 +2,7 @@
 // entre los miembros del hogar. Cada persona entra con su propio correo.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { appendPriceHistory } from './logic.js';
 
 export function createSupabaseStore(url, publishableKey) {
   const sb = createClient(url, publishableKey, {
@@ -169,10 +170,13 @@ export function createSupabaseStore(url, publishableKey) {
         check(await sb.from('prices').delete().eq('item_id', itemId).eq('chain', chain));
         data.prices = data.prices.filter((p) => !(p.item_id === itemId && p.chain === chain));
       } else {
+        const prev = data.prices.find((p) => p.item_id === itemId && p.chain === chain);
+        const reg = regularPrice === '' || regularPrice == null ? null : Math.round(Number(regularPrice));
         const row = {
           household_id: hid(), item_id: itemId, chain, price: Math.round(Number(price)),
-          regular_price: regularPrice === '' || regularPrice == null ? null : Math.round(Number(regularPrice)),
+          regular_price: reg,
           source: 'manual',
+          history: appendPriceHistory(prev && prev.history, price, reg),
         };
         const rows = check(await sb.from('prices').upsert(row, { onConflict: 'item_id,chain' }).select());
         data.prices = data.prices.filter((p) => !(p.item_id === itemId && p.chain === chain)).concat(rows || []);
@@ -180,7 +184,11 @@ export function createSupabaseStore(url, publishableKey) {
       emit({});
     },
     async setPrices(rows) {
-      const list = rows.map((r) => ({ household_id: hid(), item_id: r.item_id, chain: r.chain, price: Math.round(r.price), regular_price: r.regular_price == null ? null : Math.round(r.regular_price), source: 'jumbo' }));
+      const list = rows.map((r) => {
+        const prev = data.prices.find((p) => p.item_id === r.item_id && p.chain === r.chain);
+        const reg = r.regular_price == null ? null : Math.round(r.regular_price);
+        return { household_id: hid(), item_id: r.item_id, chain: r.chain, price: Math.round(r.price), regular_price: reg, source: 'jumbo', history: appendPriceHistory(prev && prev.history, r.price, reg) };
+      });
       const saved = check(await sb.from('prices').upsert(list, { onConflict: 'item_id,chain' }).select()) || [];
       const keys = new Set(saved.map((p) => p.item_id + '|' + p.chain));
       data.prices = data.prices.filter((p) => !keys.has(p.item_id + '|' + p.chain)).concat(saved);

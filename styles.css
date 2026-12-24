@@ -190,3 +190,17 @@ input[type=search]{width:100%;box-sizing:border-box}
 .receipt-btn{display:block;text-align:center;margin:8px 0;cursor:pointer}
 .raw{white-space:pre-wrap;font-size:.75rem;max-height:30vh;overflow:auto}
 label.button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 12px;min-height:40px;box-sizing:border-box}
+/* Versión 5 */
+.row.two > *{flex:1}
+.week .row{flex-wrap:wrap}
+.base-row{flex-wrap:wrap}
+.base-pick{display:flex;align-items:center;gap:8px;flex:1;min-width:60%}
+.base-row select{max-width:100%;font-size:.8rem}
+.price-hist{display:flex;flex-wrap:wrap;gap:6px;font-size:.75rem;color:var(--muted,#777);margin:2px 0 4px}
+.price-hist span{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 5px}
+.recipe{border-bottom:1px solid var(--line);padding:6px 0}
+.recipe.ready summary b{color:var(--green)}
+.recipe summary{cursor:pointer}
+.scanner video{width:100%;max-height:50vh;background:#000;border-radius:10px}
+form-row{display:flex;gap:6px;margin:6px 0}
+form-row input{flex:1}

@@ -418,3 +418,193 @@ export function itemFromJumbo(p, overrides = {}) {
     ...overrides,
   };
 }
+
+// ---------- Historial de compras y predicción ----------
+// Cada producto guarda en "history" sus últimas compras y las veces que se agotó:
+// [{ t: 'buy', at: ISO, qty }, { t: 'out', at: ISO }]. Con eso se estima cuándo se acaba.
+const DAY = 86400000;
+const MAX_EVENTS = 16;
+
+export function withEvents(item, patch, now = new Date().toISOString(), boughtQty = undefined) {
+  const history = Array.isArray(item && item.history) ? item.history.slice() : [];
+  const before = Number(item ? item.level : 3);
+  const after = patch.level === undefined ? before : Number(patch.level);
+  const qtyZero = patch.quantity !== undefined && Number(patch.quantity) === 0 && Number(item && item.quantity) > 0;
+  let changed = false;
+  if (boughtQty !== undefined) {
+    history.push({ t: 'buy', at: now, qty: hasNumber(boughtQty) && Number(boughtQty) > 0 ? Number(boughtQty) : 1 });
+    changed = true;
+  } else if (after === 3 && before <= 1) {
+    history.push({ t: 'buy', at: now, qty: 1 });
+    changed = true;
+  }
+  if ((after === 0 && before > 0) || qtyZero) {
+    history.push({ t: 'out', at: now });
+    changed = true;
+  }
+  if (!changed) return patch;
+  return { ...patch, history: history.slice(-MAX_EVENTS) };
+}
+
+// Fecha estimada en que se acaba: última compra + intervalo típico entre compras
+// (o, con una sola compra, lo que duró hasta agotarse). Devuelve null si falta historia.
+export function predictRunOut(item, now = new Date()) {
+  const ev = (Array.isArray(item && item.history) ? item.history : [])
+    .map((e) => ({ t: e.t, at: Date.parse(e.at) })).filter((e) => Number.isFinite(e.at)).sort((a, b) => a.at - b.at);
+  const buys = ev.filter((e) => e.t === 'buy').map((e) => e.at);
+  if (!buys.length) return null;
+  const last = buys[buys.length - 1];
+  if (ev.some((e) => e.t === 'out' && e.at > last)) return null; // ya se acabó después de la última compra
+  // Cuánto duró cada compra anterior hasta agotarse (lo más fiel al consumo real).
+  const lasted = [];
+  for (let i = 0; i < buys.length - 1; i++) {
+    const out = ev.find((e) => e.t === 'out' && e.at > buys[i] && e.at <= buys[i + 1]);
+    if (out && out.at - buys[i] >= DAY / 2) lasted.push(out.at - buys[i]);
+  }
+  // Si no hay ciclos completos, se usa el tiempo entre compras.
+  const gaps = [];
+  for (let i = 1; i < buys.length; i++) if (buys[i] - buys[i - 1] >= DAY / 2) gaps.push(buys[i] - buys[i - 1]);
+  const use = (lasted.length ? lasted : gaps).slice(-5);
+  if (!use.length) return null;
+  const interval = use.reduce((a, b) => a + b, 0) / use.length;
+  const date = new Date(last + interval);
+  const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
+  return { date: date.toISOString().slice(0, 10), daysLeft: Math.round((date.getTime() - nowMs) / DAY), everyDays: Math.round(interval / DAY), basis: use.length };
+}
+
+// ---------- Vencimientos ----------
+export function daysUntil(dateStr, now = new Date()) {
+  if (!dateStr) return null;
+  const d = Date.parse(String(dateStr).slice(0, 10) + 'T12:00:00');
+  if (!Number.isFinite(d)) return null;
+  const today = new Date(now instanceof Date ? now : new Date(now));
+  const t = Date.parse(today.toISOString().slice(0, 10) + 'T12:00:00');
+  return Math.round((d - t) / DAY);
+}
+export function expiryStatus(item, now = new Date()) {
+  const d = daysUntil(item && item.expires_on, now);
+  if (d === null || Number(item.level) === 0) return null;
+  if (d < 0) return { kind: 'vencido', days: d, label: d === -1 ? 'Venció ayer' : `Venció hace ${-d} días` };
+  if (d === 0) return { kind: 'hoy', days: 0, label: 'Vence hoy' };
+  if (d <= 3) return { kind: 'pronto', days: d, label: d === 1 ? 'Vence mañana' : `Vence en ${d} días` };
+  if (d <= 7) return { kind: 'semana', days: d, label: `Vence en ${d} días` };
+  return null;
+}
+
+// ---------- Historial de precios ----------
+export function appendPriceHistory(history, price, regular, at = new Date().toISOString()) {
+  const list = Array.isArray(history) ? history.slice() : [];
+  if (price === null || price === undefined || price === '') return list;
+  const p = Math.round(Number(price));
+  const r = regular === null || regular === undefined || regular === '' ? null : Math.round(Number(regular));
+  const last = list[list.length - 1];
+  const sameDay = last && String(last.at).slice(0, 10) === String(at).slice(0, 10);
+  if (last && last.price === p && last.regular === r) return list;
+  if (sameDay) list[list.length - 1] = { at, price: p, regular: r };
+  else list.push({ at, price: p, regular: r });
+  return list.slice(-40);
+}
+export function priceStats(history) {
+  const list = (Array.isArray(history) ? history : []).filter((h) => hasNumber(h.price));
+  if (!list.length) return null;
+  const prices = list.map((h) => Number(h.price));
+  return {
+    min: Math.min(...prices),
+    max: Math.max(...prices),
+    avg: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length),
+    count: list.length,
+    since: String(list[0].at).slice(0, 10),
+  };
+}
+// El precio actual es el más bajo que se ha visto (con al menos 3 registros).
+export function isLowestSeen(p) {
+  const st = priceStats(p && p.history);
+  return !!(st && st.count >= 3 && Number(p.price) <= st.min && st.max > st.min);
+}
+
+// ---------- Recetas ----------
+// Recetas caseras simples. "needs" son palabras que deben estar en el nombre de algún producto con stock.
+export const RECIPES = [
+  { name: 'Tallarines con salsa de tomate', needs: ['fideo|spaghetti|tallarin|pasta', 'salsa de tomate|pomarola|tomate'], extra: ['queso'], steps: 'Cuece los fideos en agua con sal. Calienta la salsa con un poco de aceite y orégano, mezcla y sirve con queso rallado.' },
+  { name: 'Arroz graneado', needs: ['arroz', 'aceite'], extra: ['ajo', 'zanahoria'], steps: 'Sofríe el arroz en aceite 2 minutos, agrega el doble de agua hirviendo con sal, tapa y cocina 15 minutos a fuego bajo.' },
+  { name: 'Huevos revueltos con tostadas', needs: ['huevo', 'pan'], extra: ['mantequilla', 'leche'], steps: 'Bate los huevos con sal y un chorrito de leche. Cocina a fuego bajo revolviendo y sirve con pan tostado.' },
+  { name: 'Lentejas guisadas', needs: ['lenteja', 'cebolla'], extra: ['zanahoria', 'arroz', 'zapallo', 'ajo'], steps: 'Sofríe cebolla y zanahoria, agrega las lentejas remojadas y agua. Cocina 40 minutos y sirve con arroz.' },
+  { name: 'Porotos con riendas', needs: ['poroto', 'fideo|spaghetti|tallarin'], extra: ['zapallo', 'cebolla'], steps: 'Cocina los porotos remojados con zapallo y sofrito de cebolla. Al final agrega fideos largos quebrados.' },
+  { name: 'Panqueques', needs: ['harina', 'huevo', 'leche'], extra: ['manjar', 'mermelada'], steps: 'Mezcla 1 taza de harina, 2 huevos y 1,5 tazas de leche. Cocina capas finas en sartén y rellena con manjar.' },
+  { name: 'Ensalada chilena', needs: ['tomate', 'cebolla'], extra: ['aceite', 'cilantro'], steps: 'Corta tomate y cebolla en pluma (pasa la cebolla por agua), aliña con aceite, sal y cilantro.' },
+  { name: 'Puré con huevo frito', needs: ['papa', 'huevo'], extra: ['leche', 'mantequilla'], steps: 'Cuece las papas, muélelas con leche, mantequilla y sal. Sirve con huevo frito.' },
+  { name: 'Pollo al horno con papas', needs: ['pollo', 'papa'], extra: ['ajo', 'aceite', 'oregano'], steps: 'Adoba el pollo con ajo, sal y aceite. Hornea 50 minutos a 200 °C junto a papas en cubos.' },
+  { name: 'Charquicán', needs: ['papa', 'zapallo', 'carne|vacuno|molida'], extra: ['choclo', 'arveja', 'cebolla'], steps: 'Sofríe cebolla y carne, agrega papas y zapallo en cubos con agua. Cocina y muele grueso; suma choclo y arvejas.' },
+  { name: 'Omelette de queso', needs: ['huevo', 'queso'], extra: ['jamon', 'tomate'], steps: 'Bate los huevos, viértelos en sartén caliente, agrega queso y dobla cuando cuaje.' },
+  { name: 'Sándwich de atún', needs: ['atun', 'pan'], extra: ['mayonesa', 'tomate', 'lechuga'], steps: 'Mezcla el atún escurrido con mayonesa y limón, arma el sándwich con tomate y lechuga.' },
+  { name: 'Avena con fruta', needs: ['avena', 'leche'], extra: ['platano', 'manzana', 'miel'], steps: 'Cocina la avena en leche 5 minutos. Sirve con fruta picada y miel.' },
+  { name: 'Arroz con pollo', needs: ['arroz', 'pollo'], extra: ['arveja', 'zanahoria', 'cebolla'], steps: 'Dora el pollo en trozos, sofríe cebolla, agrega arroz, verduras y caldo. Cocina tapado 20 minutos.' },
+  { name: 'Quesadillas', needs: ['tortilla', 'queso'], extra: ['jamon', 'palta'], steps: 'Rellena las tortillas con queso y jamón, dóralas en sartén por ambos lados.' },
+  { name: 'Salteado de verduras con arroz', needs: ['arroz', 'zanahoria|zapallo italiano|brocoli|pimenton'], extra: ['salsa de soya', 'ajo'], steps: 'Saltea las verduras en trozos con ajo y aceite a fuego alto, agrega salsa de soya y sirve sobre arroz.' },
+  { name: 'Garbanzos guisados', needs: ['garbanzo', 'cebolla'], extra: ['zanahoria', 'comino', 'aji color'], steps: 'Sofríe cebolla con ají de color y comino, agrega los garbanzos cocidos y caldo. Cocina 15 minutos.' },
+  { name: 'Leche con cereal', needs: ['leche', 'cereal|zucaritas|avena'], extra: ['platano'], steps: 'Sirve el cereal con leche fría y fruta picada.' },
+  { name: 'Queque de vainilla', needs: ['harina', 'huevo', 'azucar', 'mantequilla|aceite'], extra: ['polvos de hornear', 'leche'], steps: 'Bate 3 huevos con 1 taza de azúcar, suma 2 tazas de harina con polvos de hornear, ½ taza de aceite y leche. Hornea 40 minutos a 180 °C.' },
+  { name: 'Sopa de verduras', needs: ['zanahoria|zapallo|papa', 'cebolla'], extra: ['caldo', 'fideo'], steps: 'Sofríe cebolla, agrega verduras en cubos y agua o caldo. Cocina 25 minutos; puedes sumar fideos finos.' },
+];
+
+function hasStock(item) {
+  return Number(item.level) > 0 || (hasNumber(item.quantity) && Number(item.quantity) > 0);
+}
+// Recetas ordenadas por cuántos ingredientes faltan (primero las que se pueden hacer ya).
+export function matchRecipes(items, recipes = RECIPES) {
+  const stock = (items || []).filter(hasStock).map((i) => plain(i.name));
+  const has = (alts) => alts.split('|').some((w) => stock.some((n) => n.includes(plain(w))));
+  return recipes.map((r) => {
+    const missing = r.needs.filter((n) => !has(n)).map((n) => n.split('|')[0]);
+    const extras = (r.extra || []).filter((n) => has(n));
+    return { ...r, missing, extras, ready: missing.length === 0 };
+  }).sort((a, b) => a.missing.length - b.missing.length || b.extras.length - a.extras.length);
+}
+
+// ---------- Resumen semanal ----------
+export function weeklySummary(items, prices = [], activeChains = [], now = new Date()) {
+  const t = (now instanceof Date ? now : new Date(now)).getTime();
+  const since = t - 7 * DAY;
+  const bought = [];
+  const ranOut = [];
+  for (const it of items || []) {
+    for (const e of it.history || []) {
+      const at = Date.parse(e.at);
+      if (!(at >= since && at <= t + DAY)) continue;
+      if (e.t === 'buy') bought.push({ item: it, qty: e.qty || 1, at: e.at });
+      if (e.t === 'out') ranOut.push({ item: it, at: e.at });
+    }
+  }
+  let spend = 0;
+  let priced = 0;
+  for (const b of bought) {
+    const best = bestPrice(prices, b.item.id, activeChains);
+    if (best) { spend += best.price * (b.qty || 1); priced++; }
+  }
+  const expiring = (items || []).map((i) => ({ item: i, st: expiryStatus(i, now) })).filter((x) => x.st).sort((a, b) => a.st.days - b.st.days);
+  const soon = (items || []).map((i) => ({ item: i, p: predictRunOut(i, now) }))
+    .filter((x) => x.p && x.p.daysLeft <= 7 && hasStock(x.item)).sort((a, b) => a.p.daysLeft - b.p.daysLeft);
+  return { bought, ranOut, spend, priced, expiring, soon };
+}
+
+export function summaryText(sum, householdName = 'la casa') {
+  const lines = [`Resumen semanal de ${householdName}`];
+  if (sum.bought.length) lines.push(`Comprado: ${[...new Set(sum.bought.map((b) => b.item.name))].join(', ')}`);
+  if (sum.ranOut.length) lines.push(`Se acabó: ${[...new Set(sum.ranOut.map((b) => b.item.name))].join(', ')}`);
+  if (sum.expiring.length) lines.push(`Vence pronto: ${sum.expiring.map((x) => `${x.item.name} (${x.st.label.toLowerCase()})`).join(', ')}`);
+  if (sum.soon.length) lines.push(`Se acabaría esta semana: ${sum.soon.map((x) => x.item.name).join(', ')}`);
+  if (sum.priced) lines.push(`Gasto estimado: ${formatCLP(sum.spend)} (${sum.priced} compras con precio)`);
+  if (lines.length === 1) lines.push('Sin movimientos registrados esta semana.');
+  return lines.join('\n');
+}
+
+// ---------- Códigos de barras ----------
+export function normalizeBarcode(code) {
+  const d = String(code || '').replace(/\D/g, '');
+  return d.length >= 8 && d.length <= 14 ? d.replace(/^0+(?=\d{12,13}$)/, '') : null;
+}
+export function catalogByBarcode(catalog, code) {
+  const c = normalizeBarcode(code);
+  if (!c) return null;
+  return (catalog || []).find((p) => p.gtin && normalizeBarcode(p.gtin) === c) || null;
+}

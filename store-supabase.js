@@ -179,6 +179,13 @@ export function createSupabaseStore(url, publishableKey) {
       }
       emit({});
     },
+    async setPrices(rows) {
+      const list = rows.map((r) => ({ household_id: hid(), item_id: r.item_id, chain: r.chain, price: Math.round(r.price), regular_price: r.regular_price == null ? null : Math.round(r.regular_price), source: 'jumbo' }));
+      const saved = check(await sb.from('prices').upsert(list, { onConflict: 'item_id,chain' }).select()) || [];
+      const keys = new Set(saved.map((p) => p.item_id + '|' + p.chain));
+      data.prices = data.prices.filter((p) => !keys.has(p.item_id + '|' + p.chain)).concat(saved);
+      emit({});
+    },
     async exportData() {
       const { household, items, stores, prices } = data;
       return JSON.stringify({ household, items, stores, prices }, null, 2);

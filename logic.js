@@ -272,3 +272,149 @@ export function parseProductLink(text) {
   const name = lower.charAt(0).toUpperCase() + lower.slice(1);
   return { name, chain: chainHit ? chainHit[1] : null, url: url.origin + url.pathname };
 }
+
+// ---------- Catálogo de Jumbo (catalog.json) ----------
+// Las fotos se muestran desde el servidor de imágenes de Jumbo (no se copian). El tamaño va en la dirección
+// como "-250-250"; se cambia para ver la foto ampliada.
+export function imageAt(url, size = 250) {
+  if (!url) return '';
+  return String(url).replace(/-(\d{2,4})-(\d{2,4})\//, `-${size}-${size}/`);
+}
+
+// Referencia estable de un producto del catálogo: "jumbo:<slug>".
+export const refOf = (p) => (p && p.slug ? 'jumbo:' + p.slug : null);
+export function catalogBySlug(catalog, slug) {
+  return (catalog || []).find((p) => p.slug === slug) || null;
+}
+export function catalogByRef(catalog, ref) {
+  if (!ref || !String(ref).startsWith('jumbo:')) return null;
+  return catalogBySlug(catalog, String(ref).slice(6));
+}
+// Slug de una dirección de producto de Jumbo: https://www.jumbo.cl/<slug>/p
+export function jumboSlug(url) {
+  const m = String(url || '').match(/jumbo\.cl\/([^/?#]+)\/p(?:[/?#]|$)/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+// ---------- Coincidencia de nombres (boletas abreviadas) ----------
+const STOP = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'con', 'sin', 'y', 'en', 'para', 'x', 'un', 'und', 'unid', 'pack']);
+export function tokens(s) {
+  return plain(s).replace(/[^a-z0-9ñ ]+/g, ' ').split(/\s+/).filter((t) => t && !STOP.has(t) && !/\d/.test(t) && t.length > 1);
+}
+// Qué parte de las palabras de la boleta aparece en el nombre del producto. Acepta abreviaturas
+// ("ent" = "entera", "desc" = "descremada") cuando la abreviatura tiene 3 letras o más.
+export function matchScore(receiptName, productName) {
+  const a = tokens(receiptName);
+  const b = tokens(productName);
+  if (!a.length || !b.length) return 0;
+  let hit = 0;
+  for (const t of a) {
+    if (b.some((w) => w === t || (t.length >= 3 && w.startsWith(t)) || (w.length >= 4 && t.startsWith(w)))) hit++;
+  }
+  return hit / a.length;
+}
+export function bestMatch(name, candidates, getName = (c) => c.name, min = 0.6) {
+  let best = null;
+  let score = 0;
+  for (const c of candidates || []) {
+    const s = matchScore(name, getName(c));
+    if (s > score) { score = s; best = c; }
+  }
+  return score >= min ? { item: best, score } : null;
+}
+
+// ---------- Lectura de boletas, facturas y órdenes de compra ----------
+const NOT_ITEM = /\b(sub ?total|total|iva|neto|vuelto|efectivo|tarjeta|debito|d[eé]bito|credito|cr[eé]dito|rut|boleta|factura|fecha|hora|caja|cajero|descuento|dcto|ahorr|gracias|direcci|sii|timbre|res\.? ?\d|items|art[ií]culos|cantidad|precio|despacho|env[ií]o|puntos|redcompra|transacci|autoriz|n[°º] ?\d|giro|comuna|tel[eé]fono|www\.|\.cl\b|cuotas|saldo|propina|redondeo|cupon|cup[oó]n)\b/i;
+const PRICE_END = /\$?\s*-?\d{1,3}(?:[.,]\d{3})+\s*$|\$?\s*-?\d{3,6}\s*$/;
+const QTY_ONLY = /^\s*(\d{1,3})\s*(?:un|u|und|unid)?\.?\s*[xX*]\s*\$?\s*[\d.,]+\s*$/;
+const WEIGHT_ONLY = /^\s*\d+[.,]\d+\s*(?:kg|k)\s*[xX*]/i;
+
+// Convierte el texto de una boleta en productos con su cantidad. Las líneas dudosas igual se muestran
+// en la revisión, donde la persona corrige antes de agregar.
+export function parseReceiptText(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const out = [];
+  let pending = null; // nombre sin precio que espera su línea de cantidad o precio
+  const nice = (n) => {
+    const t = n.replace(/^[\d\s.,:-]+(?=[a-záéíóúñ])/i, '').replace(/[\s$.,:*-]+$/, '').trim();
+    const lower = t.toLowerCase();
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  };
+  const push = (name, qty) => {
+    const n = nice(name);
+    if ((n.match(/[a-záéíóúñ]/gi) || []).length >= 3) out.push({ name: n, qty: Math.max(1, Math.min(99, qty || 1)) });
+  };
+  for (const raw of lines) {
+    // Órdenes de compra en línea: "Leche Entera 1 L  Cantidad: 2  $2.200"
+    const cant = raw.match(/^(.*?[a-záéíóúñ].*?)\s+cant(?:idad)?\.?:?\s*(\d{1,2})\b/i);
+    if (cant) { pending = null; push(cant[1], Number(cant[2])); continue; }
+    if (NOT_ITEM.test(raw)) { pending = null; continue; }
+    const q = raw.match(QTY_ONLY);
+    if (q) {
+      if (pending) { push(pending, Number(q[1])); pending = null; }
+      else if (out.length && !out[out.length - 1].qtySet) { out[out.length - 1].qty = Number(q[1]); out[out.length - 1].qtySet = true; }
+      continue;
+    }
+    if (WEIGHT_ONLY.test(raw) || /^[$\s\d.,-]+$/.test(raw)) {
+      if (pending) { push(pending, 1); pending = null; }
+      continue;
+    }
+    // "DETERGENTE OMO 3L 3 X 8.990" o "2 LECHE COLUN 1L 2.200"
+    const inline = raw.match(/^(.*[a-záéíóúñ].*?)\s+(\d{1,2})\s*[xX*]\s*\$?\s*[\d.,]+\s*$/i);
+    if (inline) { pending = null; push(inline[1], Number(inline[2])); out[out.length - 1] && (out[out.length - 1].qtySet = true); continue; }
+    if (PRICE_END.test(raw)) {
+      const name = raw.replace(PRICE_END, '');
+      const lead = name.match(/^(\d{1,2})\s+(?=[a-záéíóúñ])/i);
+      pending = null;
+      push(lead ? name.slice(lead[0].length) : name, lead ? Number(lead[1]) : 1);
+      continue;
+    }
+    pending = raw; // puede ser el nombre de un producto con su precio en la línea siguiente
+  }
+  return out.map(({ name, qty }) => ({ name, qty }));
+}
+
+// Sección y pasillo de la app a partir de las categorías de Jumbo.
+export function sectionFromJumbo(cat, name) {
+  // Se prueba desde la categoría más específica hacia la más general ("Lácteos, Huevos y Congelados > Leches").
+  const levels = String(cat || '').split('>').map((x) => x.trim()).filter(Boolean).reverse();
+  for (const level of levels) {
+    const hit = sectionFromLevel(plain(level), plain(name));
+    if (hit) return hit;
+  }
+  const section = guessSection(name);
+  return { section, category: guessCategory(section) };
+}
+
+function sectionFromLevel(c, n) {
+  if (/congelad|helado/.test(c) || /congelad/.test(n)) return { section: 'Congelador', category: /carne|pollo|pescado/.test(c) ? 'Carnes' : 'Congelados' };
+  if (/frutas y verduras/.test(c)) return { section: 'Frutas y verduras', category: 'Frutas y verduras' };
+  if (/lacteos|huevos|quesos|yoghurt|leche/.test(c)) return { section: 'Refrigerador', category: 'Lácteos y huevos' };
+  if (/carnes|pescados|fiambre|embutid|jamon/.test(c)) return { section: 'Refrigerador', category: 'Carnes' };
+  if (/limpieza|aseo|hogar|cocina y mesa|bolsas/.test(c)) return { section: 'Aseo', category: 'Limpieza' };
+  if (/perfumeria|cuidado personal|higiene|farmacia|bebe/.test(c)) return { section: 'Baño', category: 'Higiene personal' };
+  if (/mascota/.test(c)) return { section: 'Mascotas', category: 'Mascotas' };
+  if (/bebidas|aguas|licores|jugos/.test(c)) return { section: 'Despensa', category: 'Bebidas' };
+  if (/panaderia|pasteleria|pan de molde/.test(c)) return { section: 'Despensa', category: 'Panadería' };
+  if (/desayuno|cafe|te |cereales|mermelada/.test(c + ' ')) return { section: 'Despensa', category: 'Desayuno' };
+  if (/despensa|abarrotes|conservas|pastas|arroz/.test(c)) return { section: 'Despensa', category: 'Abarrotes' };
+  return null;
+}
+
+// Producto de la despensa a partir de un producto de Jumbo (del catálogo o de la búsqueda en vivo).
+export function itemFromJumbo(p, overrides = {}) {
+  const sc = p.section ? { section: p.section, category: p.category || guessCategory(p.section) } : sectionFromJumbo(p.cat || '', p.name);
+  return {
+    name: p.name,
+    section: sc.section,
+    category: sc.category,
+    emoji: guessEmoji(p.name, sc.section),
+    level: 3,
+    min_level: 1,
+    manual_list: false,
+    image_url: p.img ? imageAt(p.img, 250) : null,
+    product_ref: refOf(p),
+    note: p.slug ? `https://www.jumbo.cl/${p.slug}/p` : null,
+    ...overrides,
+  };
+}

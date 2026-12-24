@@ -153,3 +153,40 @@ dialog .base-grid label { color: var(--text); font-size: 15px; }
 
 /* El atributo hidden gana siempre, aunque la clase defina display */
 [hidden] { display: none !important; }
+
+/* Fotos de productos */
+.thumb{width:44px;height:44px;flex:0 0 44px;padding:0;border:1px solid var(--line,#ddd);border-radius:10px;background:#fff;overflow:hidden;cursor:zoom-in}
+.thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.thumb.small{width:34px;height:34px;flex-basis:34px}
+.zoom{padding:0;border:0;border-radius:14px;max-width:96vw;max-height:92vh;background:#fff}
+.zoom img{display:block;max-width:96vw;max-height:84vh;object-fit:contain;margin:auto}
+.zoom::backdrop{background:rgba(0,0,0,.75)}
+.center{text-align:center}
+.editor-img{display:block;width:96px;height:96px;object-fit:contain;margin:0 auto 8px;background:#fff;border-radius:10px}
+/* Ficha */
+.detail .detail-img{display:block;margin:0 auto 10px;padding:0;border:0;background:#fff;border-radius:12px;cursor:zoom-in}
+.detail .detail-img img{display:block;width:220px;max-width:70vw;height:220px;object-fit:contain}
+.detail .detail-emoji{font-size:64px;text-align:center}
+.detail h3{margin:14px 0 6px;font-size:1rem}
+.nutri{width:100%;border-collapse:collapse;font-size:.85rem}
+.nutri th,.nutri td{border-bottom:1px solid var(--line,#ddd);padding:4px 6px;text-align:left}
+.nutri td:not(:first-child),.nutri th:not(:first-child){text-align:right}
+/* Lista base con fotos */
+.base .chips{display:flex;gap:6px;overflow-x:auto;padding:6px 0}
+.chip{white-space:nowrap;border-radius:999px;padding:4px 10px;font-size:.85rem}
+.chip.on{background:var(--green);color:#fff}
+.base-list{max-height:52vh;overflow-y:auto;display:grid;gap:4px}
+.base-row{display:flex;align-items:center;gap:8px;padding:4px;border-bottom:1px solid var(--line,#eee)}
+.base-row img{width:40px;height:40px;object-fit:contain;background:#fff;border-radius:8px;flex:0 0 40px}
+.base-row span{font-size:.9rem}
+input[type=search]{width:100%;box-sizing:border-box}
+/* Resultados de búsqueda y boletas */
+.result-row,.receipt-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line,#eee)}
+.result-row .info,.receipt-row .info{flex:1;min-width:0}
+.receipt-row img{width:36px;height:36px;object-fit:contain;background:#fff;border-radius:8px}
+.receipt-row .info input{width:100%;box-sizing:border-box}
+.qty-in{width:56px}
+.name.wrap{white-space:normal}
+.receipt-btn{display:block;text-align:center;margin:8px 0;cursor:pointer}
+.raw{white-space:pre-wrap;font-size:.75rem;max-height:30vh;overflow:auto}
+label.button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 12px;min-height:40px;box-sizing:border-box}

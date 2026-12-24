@@ -4,8 +4,46 @@ import {
   LEVELS, SECTIONS, CHAINS, CATEGORIES, guessEmoji, guessCategory, priority, isOnList,
   groupByPriority, shoppingList, boughtPatch, offersForList, totalsByChain, cheapestChain,
   bestPrice, pricesFor, isOffer, discountPct, formatCLP, byName,
-  missingBaseProducts, guessSection, parseProductLink,
+  missingBaseProducts, guessSection, parseProductLink, BASE_PRODUCTS,
+  imageAt, refOf, catalogByRef, catalogBySlug, jumboSlug, bestMatch, parseReceiptText, itemFromJumbo, tokens,
 } from './logic.js';
+
+const zoomDlg = document.querySelector('#zoom');
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/';
+const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+
+// ---------- Catálogo de Jumbo ----------
+// catalog.json: 300 productos con foto, descripción y tabla nutricional (datos de Jumbo.cl, con atribución).
+let catalog = null;
+async function loadCatalog() {
+  if (catalog) return catalog;
+  try {
+    const r = await fetch('catalog.json');
+    catalog = r.ok ? await r.json() : [];
+  } catch {
+    catalog = [];
+  }
+  return catalog;
+}
+
+// Búsqueda en vivo en Jumbo: su catálogo público acepta consultas desde otras páginas.
+async function jumboSearch(text, n = 12) {
+  const r = await fetch('https://www.jumbo.cl/api/catalog', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fullText: text, from: 0, to: n, orderBy: 'OrderByTopSaleDESC' }),
+  });
+  if (!r.ok) throw new Error('Jumbo no respondió (' + r.status + ')');
+  const a = await r.json();
+  return (a.products || []).filter((p) => p.items && p.items[0]).map((p) => ({
+    slug: p.slug, name: p.items[0].name, brand: p.brand, img: (p.items[0].images || [])[0] || null,
+    price: p.items[0].price, list: p.items[0].listPrice, cat: (p.categoryNames || []).join(' > '),
+  }));
+}
+async function jumboBySlug(slug) {
+  const res = await jumboSearch(slug.replace(/-/g, ' '), 8);
+  return res.find((p) => p.slug === slug) || null;
+}
 
 const $ = (sel) => document.querySelector(sel);
 const view = $('#view');
@@ -55,11 +93,49 @@ function handleSharedLink() {
   addFromLink(shared);
 }
 
-function addFromLink(text) {
+async function addFromLink(text) {
+  const slug = jumboSlug(text);
+  if (slug) {
+    const cat = await loadCatalog();
+    let p = catalogBySlug(cat, slug);
+    if (!p) {
+      $('#sync').textContent = 'Buscando en Jumbo…';
+      p = await jumboBySlug(slug).catch(() => null);
+      $('#sync').textContent = '';
+    }
+    if (p) {
+      openEditor(null, { ...itemFromJumbo(p), price: p.price, list: p.list });
+      return toast('Producto de Jumbo: revisa y guarda.');
+    }
+  }
   const p = parseProductLink(text);
   if (!p) return toast('No reconocí ese enlace. Pega la dirección de la página del producto.');
   openEditor(null, { name: p.name, section: guessSection(p.name), note: p.url });
-  if (p.chain) toast(`Producto de ${p.chain}: revisa el nombre y guarda.`);
+  if (p.chain) toast(`Producto de ${p.chain}: revisa el nombre y guarda. La foto solo se trae desde Jumbo.`);
+}
+
+async function searchJumbo(words) {
+  $('#sync').textContent = 'Buscando en Jumbo…';
+  let res = [];
+  try {
+    res = await jumboSearch(words, 20);
+  } catch (e) {
+    $('#sync').textContent = '';
+    return showError(e);
+  }
+  $('#sync').textContent = '';
+  ui.searchResults = res;
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>Jumbo: “${esc(words)}”</h2>
+    ${res.length ? res.map((p, i) => `<div class="result-row">
+      <button type="button" class="thumb" data-action="zoom" data-src="${esc(imageAt(p.img, 750))}"><img src="${esc(imageAt(p.img, 250))}" alt="" loading="lazy"></button>
+      <div class="info"><div class="name wrap">${esc(p.name)}</div><div class="meta">${formatCLP(p.price)}${p.list > p.price ? ` <s>${formatCLP(p.list)}</s>` : ''}</div></div>
+      <button type="button" class="primary" data-action="pick-result" data-index="${i}">Agregar</button>
+    </div>`).join('') : '<p class="empty">Jumbo no encontró productos con esas palabras.</p>'}
+    <p class="hint">Datos e imágenes: Jumbo.cl</p>
+    <div class="row actions"><button type="button" data-action="close-editor">Cerrar</button></div>
+  </form>`;
+  editor.showModal();
 }
 
 async function onStoreChange(info = {}) {
@@ -208,13 +284,26 @@ function itemRow(it, s, opts = {}) {
   const best = bestPrice(s.prices, it.id, activeChains(s));
   const offer = best && isOffer(best);
   return `<div class="item prio-${p}">
-    <button class="emoji" data-action="edit" data-id="${esc(it.id)}" aria-label="Editar ${esc(it.name)}">${esc(it.emoji || guessEmoji(it.name, it.section))}</button>
-    <div class="info" data-action="edit" data-id="${esc(it.id)}">
+    ${thumb(it)}
+    <div class="info" data-action="detail" data-id="${esc(it.id)}">
       <div class="name">${esc(it.name)}</div>
       <div class="meta">${esc(opts.showSection ? it.section : (it.category || guessCategory(it.section)))}${best ? ` · ${formatCLP(best.price)} en ${esc(best.chain)}` : ''}${offer ? ` <span class="badge offer">-${discountPct(best)}%</span>` : ''}</div>
     </div>
     ${tracksQty ? qtyControls(it) : levelButtons(it)}
   </div>`;
+}
+
+// Foto del producto (se amplía al tocarla) o su ícono.
+function thumb(it, small = false) {
+  if (it.image_url) {
+    return `<button class="thumb${small ? ' small' : ''}" data-action="zoom" data-src="${esc(imageAt(it.image_url, 750))}" aria-label="Ampliar foto de ${esc(it.name)}"><img src="${esc(it.image_url)}" alt="" loading="lazy"></button>`;
+  }
+  return `<button class="emoji${small ? ' small' : ''}" data-action="detail" data-id="${esc(it.id)}" aria-label="Ver ${esc(it.name)}">${esc(it.emoji || guessEmoji(it.name, it.section))}</button>`;
+}
+
+function openZoom(src) {
+  zoomDlg.innerHTML = `<img src="${esc(src)}" alt="Foto ampliada"><p class="hint center">Toca para cerrar · Foto: Jumbo.cl</p>`;
+  zoomDlg.showModal();
 }
 
 // ---------- Inicio ----------
@@ -253,9 +342,10 @@ function renderPantry(s) {
     .filter((g) => g.list.length);
   return `
     <form class="addbar" data-form="link">
-      <input name="url" inputmode="url" autocomplete="off" placeholder="Pegar enlace de Jumbo, Lider, Unimarc…" required>
-      <button>Agregar</button>
+      <input name="url" autocomplete="off" placeholder="Buscar en Jumbo o pegar un enlace" required>
+      <button>Buscar</button>
     </form>
+    <label class="button receipt-btn">📄 Subir boleta, factura u orden<input type="file" accept="image/*,application/pdf" data-input="receipt" hidden></label>
     <div class="searchbar"><input type="search" data-input="search" placeholder="Buscar producto" value="${esc(ui.search)}"></div>
     <div class="chips">
       <button class="chip${ui.section === '' ? ' on' : ''}" data-action="section" data-section="">Todo</button>
@@ -290,8 +380,8 @@ function renderList(s) {
       const best = bestPrice(s.prices, it.id, chains);
       return `<div class="item list-item prio-${priority(it)}">
         <button class="check-btn" data-action="bought" data-id="${esc(it.id)}" aria-label="Marcar ${esc(it.name)} como comprado"></button>
-        <span class="emoji small">${esc(it.emoji || guessEmoji(it.name, it.section))}</span>
-        <div class="info" data-action="edit" data-id="${esc(it.id)}">
+        ${thumb(it, true)}
+        <div class="info" data-action="detail" data-id="${esc(it.id)}">
           <div class="name">${esc(it.name)}</div>
           <div class="meta">${priority(it) === 'ya' ? '<span class="badge ya">Comprar ya</span>' : priority(it) === 'pronto' ? '<span class="badge pronto">Pronto</span>' : '<span class="badge">Agregado</span>'}${best ? ` ${formatCLP(best.price)} en ${esc(best.chain)}${isOffer(best) ? ` <span class="badge offer">-${discountPct(best)}%</span>` : ''}` : ''}</div>
         </div>
@@ -350,8 +440,12 @@ function renderSettings(s) {
     </section>
     <section class="card">
       <h2>Lista base</h2>
-      <p class="hint">${missingBaseProducts(s.items).length} productos comunes que aún no están en tu despensa.</p>
-      <button data-action="open-base">Elegir productos comunes</button>
+      <p class="hint">300 productos de Jumbo con foto, descripción y tabla nutricional. Eliges cuáles agregar.</p>
+      <button data-action="open-base">Elegir productos de la lista base</button>
+      ${chains.includes('Jumbo') ? `<h3>Precios de Jumbo</h3>
+      <button data-action="jumbo-prices">Actualizar precios de Jumbo</button>
+      <p class="hint">Lee el precio de hoy y el normal de los productos que vienen de Jumbo, y marca las ofertas.</p>` : ''}
+      <p class="hint">Datos e imágenes de productos: Jumbo.cl.</p>
     </section>
     <section class="card">
       <h2>Mis supermercados</h2>
@@ -389,10 +483,16 @@ function openEditor(id, prefill = {}) {
   const ps = it ? pricesFor(s.prices, it.id) : [];
   const priceOf = (c, f) => {
     const p = ps.find((x) => x.chain === c);
-    return p && p[f] !== null && p[f] !== undefined ? p[f] : '';
+    if (p && p[f] !== null && p[f] !== undefined) return p[f];
+    if (!it && c === 'Jumbo' && prefill.price) return f === 'price' ? prefill.price : (prefill.list && prefill.list > prefill.price ? prefill.list : '');
+    return '';
   };
+  const img = it ? it.image_url : prefill.image_url;
   editor.innerHTML = `<form method="dialog" data-form="item" data-id="${esc(id || '')}">
     <h2>${it ? 'Editar producto' : 'Nuevo producto'}</h2>
+    ${img ? `<img class="editor-img" src="${esc(img)}" alt="">` : ''}
+    <input type="hidden" name="image_url" value="${esc(img || '')}">
+    <input type="hidden" name="product_ref" value="${esc(it ? it.product_ref || '' : prefill.product_ref || '')}">
     <label>Nombre <input name="name" value="${esc(it ? it.name : prefill.name || '')}" required></label>
     <div class="row">
       <label>Ícono <input name="emoji" value="${esc(it ? it.emoji || '' : '')}" placeholder="auto" maxlength="4" class="short"></label>
@@ -428,8 +528,43 @@ function openEditor(id, prefill = {}) {
   editor.showModal();
 }
 
-function openBase() {
+// ---------- Ficha del producto ----------
+async function openDetail(id) {
   const s = store.getState();
+  const it = s.items.find((x) => x.id === id);
+  if (!it) return;
+  const cat = it.product_ref ? await loadCatalog() : [];
+  const c = catalogByRef(cat, it.product_ref);
+  const chains = activeChains(s);
+  const ps = pricesFor(s.prices, it.id).filter((p) => chains.includes(p.chain));
+  const nutri = c && c.nutri;
+  editor.innerHTML = `<form method="dialog" data-form="none" class="detail">
+    ${it.image_url ? `<button type="button" class="detail-img" data-action="zoom" data-src="${esc(imageAt(it.image_url, 750))}"><img src="${esc(imageAt(it.image_url, 500))}" alt="Foto de ${esc(it.name)}"></button>` : `<div class="detail-emoji">${esc(it.emoji || guessEmoji(it.name, it.section))}</div>`}
+    <h2>${esc(it.name)}</h2>
+    <p class="meta">${esc(it.section)} · ${esc(it.category || guessCategory(it.section))}${c && c.brand ? ' · ' + esc(c.brand) : ''}</p>
+    ${levelButtons(it)}
+    ${c && c.desc ? `<h3>Descripción</h3><p>${esc(c.desc)}</p>` : ''}
+    ${nutri ? `<h3>Información nutricional</h3>
+      <table class="nutri"><thead><tr>${nutri.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${nutri.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
+    ${!c && it.product_ref ? '<p class="hint">La descripción y la tabla nutricional están disponibles para los 300 productos de la lista base.</p>' : ''}
+    ${!it.product_ref ? '<p class="hint">Este producto no está vinculado a Jumbo, así que no tiene foto ni ficha. Puedes buscarlo en Jumbo desde la pestaña Despensa.</p>' : ''}
+    ${ps.length ? `<h3>Precios</h3>${ps.map((p) => `<div class="total-line"><span>${esc(p.chain)}</span><span>${formatCLP(p.price)}${p.regular_price > p.price ? ` <s>${formatCLP(p.regular_price)}</s>` : ''}</span></div>`).join('')}` : ''}
+    ${it.note ? `<p class="meta">${/^https?:\/\//.test(it.note) ? `<a href="${esc(it.note)}" target="_blank" rel="noopener">Ver en el supermercado</a>` : esc(it.note)}</p>` : ''}
+    ${c ? '<p class="hint">Datos e imágenes: Jumbo.cl</p>' : ''}
+    <div class="row actions">
+      <button type="button" data-action="close-editor">Cerrar</button>
+      <button type="button" class="primary" data-action="edit-from-detail" data-id="${esc(it.id)}">Editar</button>
+    </div>
+  </form>`;
+  ui.detailId = id;
+  if (!editor.open) editor.showModal();
+}
+
+async function openBase() {
+  const s = store.getState();
+  const cat = await loadCatalog();
+  if (cat.length) return openCatalogBase(s, cat);
   const missing = missingBaseProducts(s.items);
   if (!missing.length) return toast('Ya tienes todos los productos de la lista base.');
   const sections = [...new Set(missing.map(([, sec]) => sec))];
@@ -445,6 +580,201 @@ function openBase() {
     </div>
   </form>`;
   editor.showModal();
+}
+
+function openCatalogBase(s, cat) {
+  const haveRef = new Set(s.items.map((it) => it.product_ref).filter(Boolean));
+  const avail = cat.filter((p) => !haveRef.has(refOf(p)));
+  if (!avail.length) return toast('Ya tienes todos los productos de la lista base.');
+  const sections = [...new Set(avail.map((p) => p.section))];
+  editor.innerHTML = `<form method="dialog" data-form="catalog-base" class="base">
+    <h2>Lista base de Jumbo</h2>
+    <input type="search" data-input="base-search" placeholder="Buscar en la lista base">
+    <div class="chips">
+      <button type="button" class="chip on" data-action="base-sec" data-section="">Todo</button>
+      ${sections.map((sec) => `<button type="button" class="chip" data-action="base-sec" data-section="${esc(sec)}">${esc(sec)}</button>`).join('')}
+    </div>
+    <div class="base-list">
+      ${avail.map((p) => `<label class="base-row" data-section="${esc(p.section)}" data-text="${esc(tokens(p.name).join(' '))}">
+        <input type="checkbox" name="base" value="${esc(p.slug)}">
+        <img src="${esc(imageAt(p.img, 250))}" alt="" loading="lazy">
+        <span>${esc(p.name)}</span>
+      </label>`).join('')}
+    </div>
+    <p class="hint">Quedan como "Lleno"; después baja el nivel de lo que tengas poco. Datos e imágenes: Jumbo.cl</p>
+    <div class="row actions">
+      <button type="button" data-action="close-editor">Cancelar</button>
+      <button class="primary" data-base-count>Agregar 0</button>
+    </div>
+  </form>`;
+  ui.baseSection = '';
+  editor.showModal();
+}
+
+function filterBase() {
+  const q = tokens(editor.querySelector('[data-input="base-search"]')?.value || '');
+  editor.querySelectorAll('.base-row').forEach((row) => {
+    const okSec = !ui.baseSection || row.dataset.section === ui.baseSection;
+    const okText = !q.length || q.every((t) => row.dataset.text.split(' ').some((w) => w.startsWith(t)));
+    row.hidden = !(okSec && okText);
+  });
+}
+
+// Precios de hoy en Jumbo para los productos vinculados (consulta en vivo, uno por uno).
+async function refreshJumboPrices(onlyIds = null) {
+  const s = store.getState();
+  const linked = s.items.filter((it) => it.product_ref && it.product_ref.startsWith('jumbo:') && (!onlyIds || onlyIds.includes(it.id)));
+  if (!linked.length) return toast('No hay productos vinculados a Jumbo.');
+  let done = 0;
+  let offers = 0;
+  const rows = [];
+  for (const it of linked) {
+    $('#sync').textContent = `Precios Jumbo ${++done}/${linked.length}…`;
+    const p = await jumboBySlug(it.product_ref.slice(6)).catch(() => null);
+    if (p && p.price) {
+      rows.push({ item_id: it.id, chain: 'Jumbo', price: p.price, regular_price: p.list > p.price ? p.list : null });
+      if (p.list > p.price) offers++;
+    }
+  }
+  $('#sync').textContent = '';
+  if (rows.length) await store.setPrices(rows);
+  toast(`Precios de Jumbo actualizados: ${rows.length} de ${linked.length}${offers ? `, ${offers} en oferta` : ''}.`);
+}
+
+// ---------- Boletas, facturas y órdenes de compra ----------
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = resolve;
+    el.onerror = () => reject(new Error('No se pudo cargar el lector. Revisa la conexión.'));
+    document.head.appendChild(el);
+  });
+}
+
+async function ocrImage(source) {
+  if (!window.Tesseract) await loadScript(TESSERACT);
+  const worker = await window.Tesseract.createWorker('spa');
+  try {
+    const { data } = await worker.recognize(source);
+    return data.text || '';
+  } finally {
+    await worker.terminate();
+  }
+}
+
+async function pdfText(file) {
+  const pdfjs = await import(PDFJS + 'pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pages = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const page = await doc.getPage(n);
+    const content = await page.getTextContent();
+    const rows = new Map();
+    for (const item of content.items) {
+      if (!item.str || !item.str.trim()) continue;
+      const y = Math.round(item.transform[5] / 3) * 3;
+      if (!rows.has(y)) rows.set(y, []);
+      rows.get(y).push(item);
+    }
+    const lines = [...rows.entries()].sort((a, b) => b[0] - a[0]).map(([, items]) => items.sort((a, b) => a.transform[4] - b.transform[4]).map((i) => i.str).join(' '));
+    let text = lines.join('\n');
+    if (text.replace(/\s/g, '').length < 20) {
+      // PDF escaneado: se dibuja la página y se lee como foto.
+      const viewport = page.getViewport({ scale: 2 });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      text = await ocrImage(canvas);
+    }
+    pages.push(text);
+  }
+  return pages.join('\n');
+}
+
+async function readReceipt(file) {
+  $('#sync').textContent = 'Leyendo la boleta… (la primera vez tarda más)';
+  try {
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    const text = isPdf ? await pdfText(file) : await ocrImage(file);
+    $('#sync').textContent = '';
+    await importReceiptText(text);
+  } catch (e) {
+    $('#sync').textContent = '';
+    showError(e);
+  }
+}
+
+// Compara cada línea con la despensa y con la lista base, y muestra la revisión antes de agregar.
+async function importReceiptText(text) {
+  const s = store.getState();
+  const cat = await loadCatalog();
+  const lines = parseReceiptText(text);
+  ui.receipt = lines.map((l) => {
+    const inPantry = bestMatch(l.name, s.items);
+    const inCatalog = inPantry ? null : bestMatch(l.name, cat);
+    return { ...l, pantryId: inPantry ? inPantry.item.id : null, catalogSlug: inCatalog ? inCatalog.item.slug : null };
+  });
+  editor.innerHTML = `<form method="dialog" data-form="receipt">
+    <h2>Productos de la boleta</h2>
+    ${lines.length ? `<p class="hint">Revisa nombres y cantidades. Lo comprado se suma a la despensa como "Lleno".</p>
+    ${ui.receipt.map((r, i) => {
+      const pantry = r.pantryId ? s.items.find((x) => x.id === r.pantryId) : null;
+      const cp = r.catalogSlug ? catalogBySlug(cat, r.catalogSlug) : null;
+      const img = pantry ? pantry.image_url : cp ? imageAt(cp.img, 250) : null;
+      const label = pantry ? `Ya en tu despensa: ${pantry.name}` : cp ? `Lista base: ${cp.name}` : 'Producto nuevo';
+      return `<div class="receipt-row">
+        <input type="checkbox" name="use:${i}" checked aria-label="Agregar">
+        ${img ? `<img src="${esc(img)}" alt="">` : '<span class="emoji small">🧾</span>'}
+        <div class="info">
+          <input name="name:${i}" value="${esc(r.name)}" aria-label="Nombre">
+          <div class="meta">${esc(label)}</div>
+        </div>
+        <input name="qty:${i}" type="number" min="1" step="1" value="${esc(r.qty)}" class="qty-in" aria-label="Cantidad">
+      </div>`;
+    }).join('')}` : '<p class="empty">No encontré productos en el archivo. Prueba con una foto más nítida y derecha, o con el PDF de la compra.</p>'}
+    <details><summary>Ver el texto leído</summary><pre class="raw">${esc(text)}</pre></details>
+    <div class="row actions">
+      <button type="button" data-action="close-editor">Cancelar</button>
+      ${lines.length ? '<button class="primary">Agregar a la despensa</button>' : ''}
+    </div>
+  </form>`;
+  editor.showModal();
+}
+
+async function applyReceipt(form) {
+  const s = store.getState();
+  const cat = await loadCatalog();
+  const fd = new FormData(form);
+  const news = [];
+  let updated = 0;
+  for (let i = 0; i < ui.receipt.length; i++) {
+    if (fd.get('use:' + i) !== 'on') continue;
+    const r = ui.receipt[i];
+    const name = String(fd.get('name:' + i) || '').trim();
+    const qty = Math.max(1, Number(fd.get('qty:' + i)) || 1);
+    if (!name) continue;
+    let pantry = r.pantryId && name === r.name ? s.items.find((x) => x.id === r.pantryId) : null;
+    let cp = r.catalogSlug && name === r.name ? catalogBySlug(cat, r.catalogSlug) : null;
+    if (name !== r.name) {
+      const m = bestMatch(name, s.items);
+      pantry = m ? m.item : null;
+      if (!pantry) { const mc = bestMatch(name, cat); cp = mc ? mc.item : null; }
+    }
+    if (pantry) {
+      await store.updateItem(pantry.id, boughtPatch(pantry, qty));
+      updated++;
+    } else if (cp) {
+      news.push(itemFromJumbo(cp));
+    } else {
+      const section = guessSection(name);
+      news.push({ name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 3, min_level: 1, manual_list: false });
+    }
+  }
+  if (news.length) await store.addItems(news);
+  toast(`Boleta: ${updated} actualizados y ${news.length} nuevos en la despensa.`);
 }
 
 function num(v) {
@@ -468,6 +798,8 @@ async function saveItem(form) {
     unit: fd.get('unit').trim() || null,
     manual_list: fd.get('manual_list') === 'on',
     note: (fd.get('note') || '').trim() || null,
+    image_url: fd.get('image_url') || null,
+    product_ref: fd.get('product_ref') || null,
   };
   let id = form.dataset.id;
   if (id) {
@@ -506,7 +838,24 @@ document.addEventListener('click', async (e) => {
   const item = id ? s.items.find((x) => x.id === id) : null;
   switch (el.dataset.action) {
     case 'edit': return openEditor(id);
-    case 'level': return act(() => store.updateItem(id, { level: Number(el.dataset.level) }));
+    case 'detail': return openDetail(id);
+    case 'edit-from-detail': return openEditor(id);
+    case 'zoom': return openZoom(el.dataset.src);
+    case 'pick-result': {
+      const p = ui.searchResults && ui.searchResults[Number(el.dataset.index)];
+      if (p) openEditor(null, { ...itemFromJumbo(p), price: p.price, list: p.list });
+      return undefined;
+    }
+    case 'base-sec': {
+      ui.baseSection = el.dataset.section;
+      editor.querySelectorAll('[data-action="base-sec"]').forEach((b) => b.classList.toggle('on', b === el));
+      return filterBase();
+    }
+    case 'jumbo-prices': return act(() => refreshJumboPrices());
+    case 'level': return act(async () => {
+      await store.updateItem(id, { level: Number(el.dataset.level) });
+      if (editor.open && editor.querySelector('.detail')) openDetail(id);
+    });
     case 'qty': {
       const q = Math.max(0, Number(item.quantity || 0) + Number(el.dataset.delta));
       const patch = { quantity: q };
@@ -607,10 +956,32 @@ document.addEventListener('submit', async (e) => {
       return act(() => store.addItem({ name, section: 'Otros', category: 'Otros', level: 0, min_level: 1, emoji: guessEmoji(name, 'Otros'), manual_list: true }));
     }
     case 'link': {
-      const text = fd.get('url');
+      const text = String(fd.get('url') || '').trim();
       form.reset();
-      return addFromLink(text);
+      if (/https?:\/\//.test(text)) return addFromLink(text);
+      return searchJumbo(text);
     }
+    case 'catalog-base': {
+      const chosen = new Set(fd.getAll('base'));
+      const cat = await loadCatalog();
+      const rows = cat.filter((p) => chosen.has(p.slug)).map((p) => itemFromJumbo(p));
+      editor.close();
+      if (!rows.length) return undefined;
+      return act(async () => {
+        await store.addItems(rows);
+        toast(`${rows.length} productos agregados`);
+        if (activeChains(s).includes('Jumbo')) {
+          const refs = new Set(rows.map((r) => r.product_ref));
+          const ids = store.getState().items.filter((it) => refs.has(it.product_ref)).map((it) => it.id);
+          await refreshJumboPrices(ids);
+        }
+      });
+    }
+    case 'receipt':
+      editor.close();
+      return act(() => applyReceipt(form));
+    case 'none':
+      return editor.close();
     case 'base': {
       const chosen = new Set(fd.getAll('base'));
       const rows = missingBaseProducts(s.items).filter(([name]) => chosen.has(name))
@@ -629,6 +1000,7 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target.closest('[data-input]');
   if (!el) return;
+  if (el.dataset.input === 'base-search') return filterBase();
   if (el.dataset.input === 'search') {
     ui.search = el.value;
     const pos = el.selectionStart;
@@ -640,6 +1012,12 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  if (e.target.name === 'base') {
+    const n = editor.querySelectorAll('input[name="base"]:checked').length;
+    const b = editor.querySelector('[data-base-count]');
+    if (b) b.textContent = 'Agregar ' + n;
+    return;
+  }
   const el = e.target.closest('[data-input]');
   if (!el) return;
   if (el.dataset.input === 'min-discount') {
@@ -647,10 +1025,20 @@ document.addEventListener('change', async (e) => {
     localStorage.setItem('despensa-min-descuento', String(ui.minDiscount));
     render();
   }
+  if (el.dataset.input === 'receipt' && el.files[0]) {
+    const file = el.files[0];
+    el.value = '';
+    return readReceipt(file);
+  }
   if (el.dataset.input === 'import' && el.files[0]) {
     const text = await el.files[0].text();
     act(async () => { await store.importData(text); toast('Respaldo importado'); });
   }
 });
+
+zoomDlg.addEventListener('click', () => zoomDlg.close());
+
+// Para las pruebas automáticas: leer texto de boleta sin pasar por el lector de fotos.
+window.__despensa = { importReceiptText, loadCatalog };
 
 start();

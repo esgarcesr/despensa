@@ -86,6 +86,13 @@ export function createLocalStore() {
       }
       save();
     },
+    async setPrices(rows) {
+      for (const r of rows) {
+        state.prices = state.prices.filter((p) => !(p.item_id === r.item_id && p.chain === r.chain));
+        state.prices.push({ id: uid(), household_id: state.household.id, item_id: r.item_id, chain: r.chain, price: Number(r.price), regular_price: r.regular_price == null ? null : Number(r.regular_price), source: 'jumbo', updated_at: now() });
+      }
+      save();
+    },
     async renameHousehold(name) {
       state.household.name = name;
       save();

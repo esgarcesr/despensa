@@ -102,6 +102,13 @@ export function createLocalStore() {
       state.household.name = name;
       save();
     },
+    async joinRequests() { return []; },
+    async answerJoin() {},
+    async storePage() { throw new Error('Leer otras tiendas necesita el modo compartido'); },
+    async privateJson(name) {
+      try { return JSON.parse(localStorage.getItem('despensa-json-' + name) || 'null'); } catch { return null; }
+    },
+    async savePrivateJson(name, obj) { localStorage.setItem('despensa-json-' + name, JSON.stringify(obj)); },
     async exportData() {
       return JSON.stringify(state, null, 2);
     },

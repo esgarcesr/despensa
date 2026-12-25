@@ -18,7 +18,7 @@ export const SECTIONS = [
   { name: 'Otros', emoji: '📦' },
 ];
 
-export const CHAINS = ['Jumbo', 'Lider', 'Santa Isabel', 'Tottus', 'Unimarc', 'PedidosYa Market', 'Mercado Libre'];
+export const CHAINS = ['Jumbo', 'Lider', 'Santa Isabel', 'Tottus', 'Unimarc', 'PedidosYa Market', 'Mercado Libre', 'Sodimac', 'Easy'];
 
 // Orden de pasillo por defecto para ordenar la lista de compras (idea de AnyList).
 export const CATEGORIES = [
@@ -1050,4 +1050,444 @@ export function smoothGray(gray, w, h) {
     }
   }
   return out;
+}
+
+// =====================================================================
+// v8: pasillos, productos genéricos, unidades, voz, tiendas nuevas,
+// información nutricional como imagen, boletas por revisar y gastos.
+// =====================================================================
+
+// ---------- Pasillos (tipo de producto, como en el supermercado) ----------
+export const AISLES = [
+  { name: 'Frutas y verduras', emoji: '🥦' }, { name: 'Panadería', emoji: '🍞' },
+  { name: 'Carnes', emoji: '🥩' }, { name: 'Pescados y mariscos', emoji: '🐟' },
+  { name: 'Lácteos y huevos', emoji: '🥛' }, { name: 'Fiambres y quesos', emoji: '🧀' },
+  { name: 'Congelados', emoji: '❄️' }, { name: 'Abarrotes', emoji: '🍚' },
+  { name: 'Condimentos y salsas', emoji: '🧂' }, { name: 'Desayuno', emoji: '☕' },
+  { name: 'Frutos secos y semillas', emoji: '🥜' }, { name: 'Snacks y dulces', emoji: '🍫' },
+  { name: 'Bebidas', emoji: '🧃' }, { name: 'Licores', emoji: '🍷' },
+  { name: 'Limpieza', emoji: '🧼' }, { name: 'Higiene personal', emoji: '🧴' },
+  { name: 'Bebés', emoji: '🍼' }, { name: 'Mascotas', emoji: '🐾' },
+  { name: 'Ferretería y hogar', emoji: '🔧' }, { name: 'Otros', emoji: '📦' },
+];
+const AISLE_HINTS = [
+  [/pañal|toallita.*beb|f[oó]rmula infantil|papilla|beb[eé]/, 'Bebés'],
+  [/perro|gato|mascota|arena sanitaria|pellet/, 'Mascotas'],
+  [/ampolleta|pila|bater[ií]a|cinta|pegamento|tornillo|herramienta|alargador|vela|f[oó]sforo|encendedor/, 'Ferretería y hogar'],
+  [/detergente|suavizante|lavaloza|cloro|limpia|desinfect|esponja|bolsa.*basura|quitagrasa|toalla de papel|toalla nova|aluminio|film|virutex|mopa|escoba|guante/, 'Limpieza'],
+  [/papel higi|confort|shampoo|champ|acondicionador|jab[oó]n|pasta dental|pasta de dientes|cepillo de dientes|desodorante|hilo dental|pa[nñ]uelo|afeitar|toallas? (higi|h[uú]med)|crema corporal|protector solar|enjuague/, 'Higiene personal'],
+  [/vino|cerveza|pisco|ron\b|whisky|vodka|gin\b|espumante|licor/, 'Licores'],
+  [/helado|congelad|hamburguesa|nugget|papas? pre ?frita/, 'Congelados'],
+  [/jam[oó]n|salame|queso|quesillo|mortadela|pavo laminado|longaniza|salchicha|vienesa|chorizo/, 'Fiambres y quesos'],
+  [/leche|yogur|mantequilla|margarina|crema|huevo|manjar|kefir|postre l[aá]cteo/, 'Lácteos y huevos'],
+  [/salm[oó]n|at[uú]n|merluza|reineta|tilapia|camar[oó]n|calamar|chorito|ostion|pescado|mariscos?|jurel|sardina|bacalao/, 'Pescados y mariscos'],
+  [/pollo|pechuga|trutro|carne|vacuno|cerdo|lomo|posta|molida|filete|costilla|pavo\b|cordero|bistec|asiento|sobrecostilla/, 'Carnes'],
+  [/\bpan\b|marraqueta|hallulla|baguette|pan de molde|tortilla|pita|queque/, 'Panadería'],
+  [/nuez|nueces|almendra|man[ií]\b|caj[uú]|pistacho|avellana|ch[ií]a|linaza|semilla|maravilla|frutos secos|mix de/, 'Frutos secos y semillas'],
+  [/pl[aá]tano|manzana|naranja|mandarina|lim[oó]n|palta|pera\b|uva|frutilla|ar[aá]ndano|frambuesa|kiwi|pi[nñ]a|mango|durazno|nectar[ií]n|ciruela|mel[oó]n|sand[ií]a|cereza|damasco|higo|tomate|papa\b|papas\b|camote|cebolla|ajo\b|lechuga|escarola|zanahoria|piment[oó]n|pepino|zapallo|br[oó]coli|coliflor|espinaca|repollo|choclo|champi[nñ][oó]n|apio|betarraga|esp[aá]rrago|berenjena|poroto verde|r[uú]cula|kale|rabanito|hinojo|perejil|cilantro|albahaca|fruta|verdura/, 'Frutas y verduras'],
+  [/caf[eé]|t[eé]\b|cereal|avena|granola|mermelada|miel|cacao|chocolate en polvo|leche en polvo/, 'Desayuno'],
+  [/galleta|chocolate|dulce|caramelo|papas fritas|snack|ramitas|gomita|barra de cereal|barrita|alfajor|chicle/, 'Snacks y dulces'],
+  [/agua|bebida|jugo|n[eé]ctar|gaseosa|isot[oó]nica|energ[eé]tica|coca/, 'Bebidas'],
+  [/sal\b|pimienta|or[eé]gano|comino|merk[eé]n|mayonesa|ketchup|mostaza|salsa|vinagre|aceto|aliño|caldo|condimento|ají|aji\b|curry|paprika/, 'Condimentos y salsas'],
+  [/arroz|fideo|pasta|tallar|spaghetti|harina|az[uú]car|aceite|lenteja|garbanzo|poroto|conserva|at[uú]n en lata|pur[eé]|polenta|sémola|quinoa/, 'Abarrotes'],
+];
+const SECTION_TO_AISLE = {
+  'Refrigerador': 'Lácteos y huevos', 'Congelador': 'Congelados', 'Frutas y verduras': 'Frutas y verduras',
+  'Aseo': 'Limpieza', 'Baño': 'Higiene personal', 'Mascotas': 'Mascotas', 'Despensa': 'Abarrotes',
+};
+// Pasillo de un producto: el que ya tiene si es uno de los pasillos, o el que sugiere su nombre.
+export function aisleOf(item) {
+  const cur = item && item.category;
+  if (cur && AISLES.some((a) => a.name === cur) && cur !== 'Otros' && cur !== 'Abarrotes') return cur;
+  const n = String((item && item.name) || '').toLowerCase();
+  for (const [re, aisle] of AISLE_HINTS) if (re.test(n)) return aisle;
+  if (cur && AISLES.some((a) => a.name === cur)) return cur;
+  return SECTION_TO_AISLE[item && item.section] || 'Otros';
+}
+export function groupByAisle(items) {
+  const groups = AISLES.map((a) => ({ aisle: a, list: [] }));
+  for (const it of items) {
+    const a = aisleOf(it);
+    (groups.find((g) => g.aisle.name === a) || groups[groups.length - 1]).list.push(it);
+  }
+  return groups.filter((g) => g.list.length);
+}
+
+// ---------- Productos genéricos (sin marca) ----------
+// Valores por 100 g de USDA FoodData Central (fdc.nal.usda.gov), registro indicado en cada uno.
+// Orden: [nombre, pasillo, sección, emoji, registro, kcal, proteínas, grasas, saturadas, carbohidratos, azúcares, fibra, sodio mg]
+const G = [
+  ['Manzana', 'Frutas y verduras', 'Frutas y verduras', '🍎', 1750340, 58.2, 0.15, 0.16, null, 15.7, 13.3, 2.08, 1.01],
+  ['Plátano', 'Frutas y verduras', 'Frutas y verduras', '🍌', 1105314, 97, 0.74, 0.29, null, 23, null, 1.7, 0],
+  ['Naranja', 'Frutas y verduras', 'Frutas y verduras', '🍊', 746771, 47, 0.91, 0.15, null, 11.8, null, 2, 9],
+  ['Mandarina', 'Frutas y verduras', 'Frutas y verduras', '🍊', 2710832, 55.6, 1.04, 0.46, null, 13.4, null, 1.33, 0],
+  ['Palta', 'Frutas y verduras', 'Frutas y verduras', '🥑', 2710824, 206, 1.81, 20.3, 4.15, 8.32, null, null, 0],
+  ['Pera', 'Frutas y verduras', 'Frutas y verduras', '🍐', 746773, 57, 0.38, 0.16, null, 15.1, null, 3.1, 7],
+  ['Uva verde', 'Frutas y verduras', 'Frutas y verduras', '🍇', 2346413, 71.9, 0.9, 0.23, null, 18.6, null, null, 3.17],
+  ['Uva roja', 'Frutas y verduras', 'Frutas y verduras', '🍇', 2346412, 77.2, 0.91, 0.16, null, 20.2, null, null, 7],
+  ['Frutilla', 'Frutas y verduras', 'Frutas y verduras', '🍓', 2346409, 32.7, 0.64, 0.22, null, 7.96, null, null, 0],
+  ['Arándano', 'Frutas y verduras', 'Frutas y verduras', '🫐', 2346411, 57.4, 0.7, 0.31, null, 14.6, null, null, 0],
+  ['Frambuesa', 'Frutas y verduras', 'Frutas y verduras', '🍓', 2346410, 51.4, 1.01, 0.19, null, 12.9, null, null, 0],
+  ['Kiwi', 'Frutas y verduras', 'Frutas y verduras', '🥝', 2710831, 58.5, 1.01, 0.64, null, 13.8, null, 2.13, 2.28],
+  ['Piña', 'Frutas y verduras', 'Frutas y verduras', '🍍', 2346398, 54, 0.46, 0.21, null, 14.1, null, 0.94, 0],
+  ['Mango', 'Frutas y verduras', 'Frutas y verduras', '🥭', 2710833, 61.6, 0.56, 0.57, null, 15.3, null, 1.75, 0],
+  ['Durazno', 'Frutas y verduras', 'Frutas y verduras', '🍑', 325430, 42, 0.91, 0.27, null, 10.1, null, 1.5, 13],
+  ['Nectarín', 'Frutas y verduras', 'Frutas y verduras', '🍑', 327357, 39, 1.06, 0.28, 0, 9.18, null, 1.5, 13],
+  ['Ciruela', 'Frutas y verduras', 'Frutas y verduras', '🟣', 2710837, 52.7, 0.58, 0.28, null, 13.5, null, 1.35, 0],
+  ['Melón calameño', 'Frutas y verduras', 'Frutas y verduras', '🍈', 2710816, 32.9, 0.53, 0.22, null, 8.15, null, null, 21.2],
+  ['Sandía', 'Frutas y verduras', 'Frutas y verduras', '🍉', null],
+  ['Cereza', 'Frutas y verduras', 'Frutas y verduras', '🍒', 2346399, 63.3, 1.04, 0.19, null, 16.2, null, null, 0],
+  ['Damasco', 'Frutas y verduras', 'Frutas y verduras', '🍑', 2710815, 43.5, 0.96, 0.41, null, 10.2, null, 1.51, 0],
+  ['Limón', 'Frutas y verduras', 'Frutas y verduras', '🍋', null],
+  ['Higos secos', 'Frutos secos y semillas', 'Despensa', '🟤', 746768, 249, 3.3, 0.92, null, 63.9, null, 9.8, 10],
+  ['Tomate', 'Frutas y verduras', 'Frutas y verduras', '🍅', 1999634, 19, 0.7, 0.43, null, 3.84, null, 0.97, 0],
+  ['Lechuga', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2346391, 18.5, 1.09, 0.16, null, 4.07, null, null, 28.9],
+  ['Lechuga escarola', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2346388, 14.5, 0.74, 0.07, null, 3.37, null, null, 16.1],
+  ['Lechuga costina', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2346389, 17.5, 0.98, 0.07, null, 4.06, null, null, 23],
+  ['Zanahoria', 'Frutas y verduras', 'Frutas y verduras', '🥕', 2258586, 45, 0.94, 0.35, null, 10.3, null, 3.1, 86.6],
+  ['Cebolla', 'Frutas y verduras', 'Frutas y verduras', '🧅', 790646, 38, 0.83, 0.05, null, 8.61, null, 1.9, 1],
+  ['Cebolla morada', 'Frutas y verduras', 'Frutas y verduras', '🧅', 790577, 44, 0.94, 0.1, null, 9.93, null, 2.2, 1],
+  ['Ajo', 'Frutas y verduras', 'Frutas y verduras', '🧄', 1104647, 143, 6.62, 0.38, null, 28.2, null, 2.7, null],
+  ['Papa', 'Frutas y verduras', 'Frutas y verduras', '🥔', 2346401, 81, 2.27, 0.36, null, 17.8, null, null, 2.74],
+  ['Camote', 'Frutas y verduras', 'Frutas y verduras', '🍠', 2346404, 77.4, 1.58, 0.38, null, 17.3, null, null, 0],
+  ['Zapallo italiano', 'Frutas y verduras', 'Frutas y verduras', '🥒', 2685568, 16, 0.98, 0.21, null, 3.27, null, 0.75, 0],
+  ['Zapallo camote', 'Frutas y verduras', 'Frutas y verduras', '🎃', 2685570, 41.7, 1.15, 0.17, null, 10.5, null, 1.96, 0],
+  ['Pimentón rojo', 'Frutas y verduras', 'Frutas y verduras', '🫑', 2258590, 27, 0.9, 0.13, null, 6.65, null, 1.16, 0],
+  ['Pimentón verde', 'Frutas y verduras', 'Frutas y verduras', '🫑', 2258588, 19.7, 0.72, 0.11, null, 4.78, null, 0.94, 0],
+  ['Pimentón amarillo', 'Frutas y verduras', 'Frutas y verduras', '🫑', 2258589, 26.6, 0.82, 0.12, null, 6.6, null, 1.07, 0],
+  ['Pepino', 'Frutas y verduras', 'Frutas y verduras', '🥒', 2346406, 13.9, 0.63, 0.18, null, 2.95, null, null, 1.52],
+  ['Brócoli', 'Frutas y verduras', 'Frutas y verduras', '🥦', 747447, 31, 2.57, 0.34, 0.04, 6.27, null, 2.4, 36],
+  ['Coliflor', 'Frutas y verduras', 'Frutas y verduras', '🥦', 2685573, 22.9, 1.64, 0.24, null, 4.72, null, 1.95, 20],
+  ['Espinaca', 'Frutas y verduras', 'Frutas y verduras', '🥬', 1999633, 21.6, 2.91, 0.6, null, 2.64, null, 1.59, 107],
+  ['Repollo', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2346407, 27.9, 0.96, 0.23, null, 6.38, null, null, 16.1],
+  ['Repollo morado', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2346408, 29.9, 1.24, 0.21, null, 6.79, null, null, 11.7],
+  ['Choclo', 'Frutas y verduras', 'Frutas y verduras', '🌽', 2710826, 72.9, 2.79, 1.63, null, 14.7, null, 2.43, 0],
+  ['Champiñón', 'Frutas y verduras', 'Frutas y verduras', '🍄', 1999629, 24.9, 2.89, 0.37, null, 4.08, null, 1.72, 6.44],
+  ['Apio', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2346405, 14.8, 0.49, 0.16, null, 3.32, null, null, 97.2],
+  ['Betarraga', 'Frutas y verduras', 'Frutas y verduras', '🟣', 2685576, 41, 1.69, 0.3, null, 8.79, null, 3.12, 112],
+  ['Espárrago', 'Frutas y verduras', 'Frutas y verduras', '🌱', 2710823, 23.5, 1.44, 0.22, null, 5.1, null, 1.88, 2.46],
+  ['Berenjena', 'Frutas y verduras', 'Frutas y verduras', '🍆', 2685577, 22.4, 0.85, 0.12, null, 5.4, null, 2.45, 0.44],
+  ['Porotos verdes', 'Frutas y verduras', 'Frutas y verduras', '🫛', 2346400, 33.6, 1.97, 0.28, null, 7.41, null, 3.01, 0],
+  ['Rúcula', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2710822, 25.9, 1.65, 0.33, null, 5.37, null, 2.28, 86.9],
+  ['Kale', 'Frutas y verduras', 'Frutas y verduras', '🥬', 323505, 35, 2.92, 1.49, null, 4.42, null, 4.1, 53],
+  ['Rabanito', 'Frutas y verduras', 'Frutas y verduras', '🔴', 2747665, 19.6, 0.66, 0.08, null, 4.06, null, 1.31, 51.2],
+  ['Hinojo', 'Frutas y verduras', 'Frutas y verduras', '🌿', 2747655, 26.9, 0.92, 0.14, null, 5.49, null, 2.05, 49],
+  ['Repollitos de Bruselas', 'Frutas y verduras', 'Frutas y verduras', '🥬', 2685575, 48.8, 3.98, 0.56, null, 9.62, null, 4.78, 25.7],
+  ['Perejil', 'Frutas y verduras', 'Frutas y verduras', '🌿', null],
+  ['Cilantro', 'Frutas y verduras', 'Frutas y verduras', '🌿', null],
+  ['Huevos', 'Lácteos y huevos', 'Refrigerador', '🥚', 748967, 148, 12.4, 9.96, 3.2, 0.96, null, 0, 129],
+  ['Pechuga de pollo', 'Carnes', 'Refrigerador', '🍗', 2646170, 112, 22.5, 1.93, 0.35, 0, null, null, 65.8],
+  ['Trutro de pollo deshuesado', 'Carnes', 'Refrigerador', '🍗', 2646171, 149, 18.6, 7.92, 1.66, 0, null, null, 62.3],
+  ['Carne molida 10% grasa', 'Carnes', 'Refrigerador', '🥩', 2514743, 190, 18.2, 12.8, 5.05, 0, null, null, 61.6],
+  ['Carne molida 20% grasa', 'Carnes', 'Refrigerador', '🥩', 2514744, 248, 17.5, 19.4, 6.84, 0, null, null, 54.9],
+  ['Lomo vetado', 'Carnes', 'Refrigerador', '🥩', 2646172, 260, 18.7, 20, 7.97, 0, null, null, 42.5],
+  ['Filete de vacuno', 'Carnes', 'Refrigerador', '🥩', 2727573, 149, 21.1, 6.46, null, 0.18, null, null, 44.8],
+  ['Lomo de cerdo', 'Carnes', 'Refrigerador', '🥩', 2646168, 174, 21.1, 9.47, 3.28, 0, null, null, 40.2],
+  ['Pavo molido', 'Carnes', 'Refrigerador', '🦃', 2514747, 158, 17.3, 9.59, 2.26, 0, null, null, 80.2],
+  ['Salmón', 'Pescados y mariscos', 'Refrigerador', '🐟', 2684441, 203, 20.3, 13.1, 2.28, 0, null, null, 49.5],
+  ['Tilapia', 'Pescados y mariscos', 'Refrigerador', '🐟', 2684442, 100, 19, 2.48, 0.65, 0, null, null, 93.7],
+  ['Camarones', 'Pescados y mariscos', 'Congelador', '🦐', 2684443, 75.7, 15.6, 0.8, null, 0.49, null, null, 475],
+  ['Calamar', 'Pescados y mariscos', 'Congelador', '🦑', 2747671, 43.9, 8.81, 0.55, 0.22, 0.93, null, null, 272],
+  ['Bacalao de profundidad', 'Pescados y mariscos', 'Congelador', '🐟', 2747668, 209, 14.9, 16.6, 2.67, 0.14, null, null, 109],
+  ['Ostiones', 'Pescados y mariscos', 'Congelador', '🦪', 2747666, 78.5, 16.4, 0.42, 0.15, 2.28, null, null, 252],
+  ['Arroz blanco', 'Abarrotes', 'Despensa', '🍚', 2512381, 370, 7.04, 1.03, null, 80.3, null, 0.15, 0.46],
+  ['Arroz integral', 'Abarrotes', 'Despensa', '🍚', 2512380, 368, 7.25, 3.31, null, 76.7, null, 3.02, 0],
+  ['Lentejas', 'Abarrotes', 'Despensa', '🫘', 2644283, 351, 23.6, 1.92, null, 62.2, null, null, 0],
+  ['Garbanzos', 'Abarrotes', 'Despensa', '🫘', 2644282, 372, 21.3, 6.27, null, 60.4, null, null, 8.78],
+  ['Avena', 'Desayuno', 'Despensa', '🥣', 2346396, 379, 13.5, 5.89, null, 68.7, null, null, 0.67],
+  ['Harina', 'Abarrotes', 'Despensa', '🌾', 789890, 366, 10.9, 1.48, null, 77.3, null, null, 2],
+  ['Azúcar', 'Abarrotes', 'Despensa', '🧂', 746784, 385, 0, 0.32, null, 99.6, null, null, 1],
+  ['Sal', 'Condimentos y salsas', 'Despensa', '🧂', 746775, null, null, null, null, null, null, null, 38700],
+  ['Fideos', 'Abarrotes', 'Despensa', '🍝', 2758998, 371, 15.1, 1.85, 0.49, 73.5, null, 4.2, 2.41],
+  ['Pan blanco', 'Panadería', 'Despensa', '🍞', 2758993, 263, 9.5, 2.84, 1.03, 50, null, 2.2, 420],
+  ['Nueces', 'Frutos secos y semillas', 'Despensa', '🌰', 2346394, 679, 14.6, 69.7, 6.05, 10.9, null, 5.21, 0],
+  ['Almendras', 'Frutos secos y semillas', 'Despensa', '🌰', 2346393, 584, 21.5, 51.1, 3.78, 20, null, 10.8, 0],
+  ['Maní', 'Frutos secos y semillas', 'Despensa', '🥜', 2515376, 551, 23.2, 43.3, null, 26.5, null, 8.01, 1.49],
+  ['Castañas de cajú', 'Frutos secos y semillas', 'Despensa', '🌰', 2515374, 533, 17.4, 38.9, null, 36.3, null, 4.1, 4.76],
+  ['Pistachos', 'Frutos secos y semillas', 'Despensa', '🌰', 2515379, 561, 20.5, 45, null, 27.7, null, 6.97, 0],
+  ['Avellanas', 'Frutos secos y semillas', 'Despensa', '🌰', 2515375, 602, 13.5, 53.5, null, 26.5, null, 8.41, 0],
+  ['Nueces de Brasil', 'Frutos secos y semillas', 'Despensa', '🌰', 2515373, 621, 15, 57.4, null, 21.6, null, 5.98, 0],
+  ['Chía', 'Frutos secos y semillas', 'Despensa', '🌱', 2710819, 490, 17, 32.9, null, 38.3, null, null, 0],
+  ['Linaza molida', 'Frutos secos y semillas', 'Despensa', '🌱', 2262075, 514, 18, 37.3, 3.28, 34.4, null, 23.1, 36.7],
+  ['Semillas de zapallo', 'Frutos secos y semillas', 'Despensa', '🌱', 2515380, 515, 29.9, 40, null, 18.7, null, 5.08, 0],
+  ['Semillas de maravilla', 'Frutos secos y semillas', 'Despensa', '🌻', 2515381, 571, 18.9, 48.4, null, 24.5, null, 7.22, 0],
+];
+const NUTRI_KEYS = ['kcal', 'prot', 'fat', 'sat', 'carbs', 'sugars', 'fiber', 'sodium'];
+export const GENERICS = G.map(([name, aisle, section, emoji, fdc, ...v]) => ({
+  name, aisle, section, emoji, fdc,
+  per100: fdc ? Object.fromEntries(NUTRI_KEYS.map((k, i) => [k, v[i] ?? null])) : null,
+}));
+export function genericSearch(words, max = 6) {
+  const q = tokens(words);
+  if (!q.length) return [];
+  return GENERICS.filter((g) => q.every((t) => tokens(g.name).some((w) => w.startsWith(t) || t.startsWith(w.slice(0, 4)))))
+    .slice(0, max);
+}
+export function itemFromGeneric(g, overrides = {}) {
+  return {
+    name: g.name, section: g.section, category: g.aisle, emoji: g.emoji, level: 3, min_level: 1,
+    image_url: null, product_ref: 'generico:' + slugify(g.name),
+    meta: { generic: true, nutrition: g.per100 ? nutritionFromPer100(g.per100, 'USDA FoodData Central, registro ' + g.fdc, 'https://fdc.nal.usda.gov/food-details/' + g.fdc + '/nutrients') : null },
+    ...overrides,
+  };
+}
+export function genericOf(item) {
+  const ref = item && item.product_ref;
+  if (ref && ref.startsWith('generico:')) return GENERICS.find((g) => 'generico:' + slugify(g.name) === ref) || null;
+  return null;
+}
+
+// ---------- Información nutricional ----------
+// Forma común: { per: '100 g', rows: [[nombre, valor]], source, url, note }
+const NUTRI_LABELS = { kcal: ['Energía', 'kcal'], prot: ['Proteínas', 'g'], fat: ['Grasas totales', 'g'], sat: ['Grasas saturadas', 'g'],
+  carbs: ['Hidratos de carbono', 'g'], sugars: ['Azúcares totales', 'g'], fiber: ['Fibra', 'g'], sodium: ['Sodio', 'mg'] };
+const round1 = (n) => Math.round(Number(n) * 10) / 10;
+export function nutritionFromPer100(per100, source, url = null, note = null) {
+  const rows = NUTRI_KEYS.filter((k) => per100[k] !== null && per100[k] !== undefined)
+    .map((k) => [NUTRI_LABELS[k][0], round1(per100[k]) + ' ' + NUTRI_LABELS[k][1]]);
+  return rows.length ? { per: '100 g', rows, source, url, note, per100 } : null;
+}
+// Open Food Facts: nutriments por 100 g (el sodio viene en gramos).
+export function nutritionFromOff(n, source = 'Open Food Facts') {
+  if (!n) return null;
+  const g = (k) => (n[k + '_100g'] !== undefined && n[k + '_100g'] !== '' ? Number(n[k + '_100g']) : null);
+  const per100 = { kcal: g('energy-kcal'), prot: g('proteins'), fat: g('fat'), sat: g('saturated-fat'), carbs: g('carbohydrates'),
+    sugars: g('sugars'), fiber: g('fiber'), sodium: g('sodium') === null ? null : g('sodium') * 1000 };
+  return nutritionFromPer100(per100, source);
+}
+// Tabla de la página de la tienda: filas [nombre, 100 g, porción].
+export function nutritionFromTable(t, source) {
+  if (!t || !Array.isArray(t.rows) || !t.rows.length) return null;
+  const rows = t.rows.filter((r) => r[0] && r[1] !== undefined).map((r) => [String(r[0]), String(r[1])]);
+  const per100 = {};
+  for (const r of t.rows) {
+    const k = String(r[0]).toLowerCase();
+    const v = parseFloat(String(r[1]).replace(',', '.'));
+    if (Number.isNaN(v)) continue;
+    if (/energ/.test(k) && /kcal/.test(k)) per100.kcal = v;
+    else if (/prote/.test(k)) per100.prot = v;
+    else if (/saturad/.test(k)) per100.sat = v;
+    else if (/grasa.*total|^grasas?\b/.test(k)) per100.fat = v;
+    else if (/az[uú]car/.test(k)) per100.sugars = v;
+    else if (/hidratos|carboh/.test(k)) per100.carbs = v;
+    else if (/fibra/.test(k)) per100.fiber = v;
+    else if (/sodio/.test(k)) per100.sodium = v;
+  }
+  return { per: '100 g', rows, source, portion: t.portion || null, perPack: t.perPack || null, per100 };
+}
+// Imagen (SVG) de la tabla nutricional, para la segunda foto de la galería.
+export function nutritionSvg(nut, title = '') {
+  if (!nut || !nut.rows || !nut.rows.length) return null;
+  const x = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const W = 600; const rowH = 44; const top = 132;
+  const notes = [nut.note, nut.portion ? 'Porción: ' + nut.portion : null].filter(Boolean);
+  const H = top + nut.rows.length * rowH + 40 + notes.length * 30 + 40;
+  const wrap = (s, n = 52) => { const out = []; let cur = ''; for (const w of String(s).split(' ')) { if ((cur + ' ' + w).trim().length > n) { out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); } if (cur) out.push(cur); return out; };
+  const rows = nut.rows.map((r, i) => {
+    const y = top + i * rowH;
+    return `<rect x="24" y="${y}" width="552" height="${rowH}" fill="${i % 2 ? '#ffffff' : '#f3f1ec'}"/>
+      <text x="40" y="${y + 29}" font-size="22" fill="#1d1d1b">${x(r[0])}</text>
+      <text x="560" y="${y + 29}" font-size="22" fill="#1d1d1b" text-anchor="end" font-weight="700">${x(r[1])}</text>`;
+  }).join('');
+  let y = top + nut.rows.length * rowH + 34;
+  const extra = notes.flatMap((n) => wrap(n)).map((l) => { const t = `<text x="40" y="${y}" font-size="18" fill="#7a3d00">${x(l)}</text>`; y += 26; return t; }).join('');
+  const src = `<text x="40" y="${H - 22}" font-size="16" fill="#6b6b66">${x('Fuente: ' + (nut.source || ''))}</text>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+    <rect width="${W}" height="${H}" rx="24" fill="#ffffff"/><rect x="24" y="24" width="552" height="${H - 48}" rx="12" fill="none" stroke="#1d1d1b" stroke-width="3"/>
+    <text x="40" y="70" font-size="28" font-weight="800" fill="#1d1d1b">Información nutricional</text>
+    <text x="40" y="104" font-size="20" fill="#4a4a46">${x((title ? wrap(title, 40)[0] + ' · ' : '') + 'por ' + (nut.per || '100 g'))}</text>
+    ${rows}${extra}${src}</svg>`;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+// Sellos "ALTO EN" de la Ley 20.606 (límites de la etapa final, vigente desde junio de 2019), por 100 g o 100 ml.
+export const ALTO_EN = { solid: { kcal: 275, sodium: 400, sugars: 10, sat: 4 }, liquid: { kcal: 70, sodium: 100, sugars: 5, sat: 3 } };
+export function altoEn(per100, liquid = false) {
+  if (!per100) return [];
+  const lim = liquid ? ALTO_EN.liquid : ALTO_EN.solid;
+  const out = [];
+  if (per100.kcal > lim.kcal) out.push('calorías');
+  if (per100.sugars > lim.sugars) out.push('azúcares');
+  if (per100.sat > lim.sat) out.push('grasas saturadas');
+  if (per100.sodium > lim.sodium) out.push('sodio');
+  return out;
+}
+export const isLiquid = (item) => /\b(\d+(?:[.,]\d+)?\s?(ml|cc|l|lt|lts)\b)|leche|jugo|bebida|n[eé]ctar|agua|yogur(t)? bebible/i.test(String((item && item.name) || '') + ' ' + formatOf(item));
+// Evaluación preliminar de la despensa: qué parte de los productos con datos lleva sellos y cuánto es fresco.
+export function householdNutrition(items) {
+  // Los alimentos naturales sin ingredientes agregados (genéricos) no llevan sellos según la ley.
+  const withData = items.filter((it) => it.meta && !it.meta.generic && it.meta.nutrition && it.meta.nutrition.per100 && !it.meta.nutrition.approx);
+  const aisles = groupByAisle(items).map((g) => ({ name: g.aisle.name, n: g.list.length }));
+  const fresh = items.filter((it) => ['Frutas y verduras', 'Pescados y mariscos', 'Frutos secos y semillas'].includes(aisleOf(it))).length;
+  const sellos = withData.map((it) => ({ it, s: altoEn(it.meta.nutrition.per100, isLiquid(it)) }));
+  const flagged = sellos.filter((x) => x.s.length);
+  const count = (k) => flagged.filter((x) => x.s.includes(k)).length;
+  const food = items.filter((it) => !['Limpieza', 'Higiene personal', 'Mascotas', 'Ferretería y hogar', 'Bebés'].includes(aisleOf(it)));
+  return {
+    food: food.length, withData: withData.length, fresh, aisles,
+    flagged: flagged.length, byKind: { calorías: count('calorías'), azúcares: count('azúcares'), 'grasas saturadas': count('grasas saturadas'), sodio: count('sodio') },
+    examples: flagged.slice(0, 6).map((x) => ({ name: x.it.name, s: x.s })),
+  };
+}
+
+// ---------- Unidades ----------
+// meta.pack = unidades por envase (por ejemplo 12 huevos). La cantidad de la despensa se guarda en unidades.
+export function packOf(item) {
+  const p = Number(item && item.meta && item.meta.pack);
+  return p > 0 ? p : 1;
+}
+export function packFromName(item) {
+  const n = String((item && item.name) || '') + ' ' + formatOf(item);
+  const m = n.match(/(\d{1,3})\s?(?:un|und|unid|unidades|rollos|huevos)\b/i) || n.match(/\bx\s?(\d{1,3})\b/i) || n.match(/pack\s?(\d{1,3})\b/i);
+  const v = m ? Number(m[1]) : 0;
+  return v > 1 && v <= 200 ? v : 1;
+}
+export function unitsPatch(item, { packs = null, total = null, perPack = null } = {}) {
+  const meta = { ...(item.meta || {}) };
+  if (perPack !== null && perPack !== '' && Number(perPack) > 0) meta.pack = Number(perPack);
+  const pack = Number(meta.pack) > 0 ? Number(meta.pack) : 1;
+  let quantity = item.quantity === null || item.quantity === undefined || item.quantity === '' ? null : Number(item.quantity);
+  if (total !== null && total !== '') quantity = Math.max(0, Number(total));
+  else if (packs !== null && packs !== '') quantity = Math.max(0, (quantity || 0) + Number(packs) * pack);
+  const patch = { meta, quantity };
+  if (quantity !== null && !item.unit) patch.unit = 'un';
+  if (quantity !== null) patch.level = quantity <= 0 ? 0 : item.min_quantity && quantity <= Number(item.min_quantity) ? 1 : 3;
+  return patch;
+}
+export function unitsText(item) {
+  const q = item.quantity;
+  if (q === null || q === undefined || q === '') return '';
+  const pack = packOf(item);
+  const n = Number(q);
+  if (pack > 1) {
+    const full = Math.floor(n / pack);
+    const rest = n - full * pack;
+    return `${n} ${n === 1 ? 'unidad' : 'unidades'} (${full ? `${full} ${full === 1 ? 'envase' : 'envases'}` : ''}${full && rest ? ' y ' : ''}${rest ? `${rest} suelta${rest === 1 ? '' : 's'}` : ''})`;
+  }
+  return `${n} ${item.unit && !/^un/i.test(item.unit) ? item.unit : n === 1 ? 'unidad' : 'unidades'}`;
+}
+
+// ---------- Dictado por voz ----------
+const NUM_WORDS = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10,
+  once: 11, doce: 12, quince: 15, veinte: 20, treinta: 30, media: 0.5, medio: 0.5 };
+const SPOKEN_UNITS = /^(paquetes?|cajas?|bolsas?|kilos?|kg|gramos?|litros?|botellas?|latas?|unidades?|bandejas?|mallas?|frascos?|sobres?|tarros?|packs?|docenas?|rollos?|envases?)$/i;
+// "dos leches, un kilo de papas y una docena de huevos" -> [{name, qty, unit}]
+export function parseSpoken(text) {
+  const parts = String(text || '').toLowerCase().replace(/[.;]/g, ',')
+    .split(/,|\s+y\s+|\s+e\s+|\s+tambi[eé]n\s+|\s+adem[aá]s\s+|\s+luego\s+|\s+m[aá]s\s+(?=\d|un|una|dos|tres)/)
+    .map((p) => p.trim()).filter(Boolean);
+  const out = [];
+  for (let p of parts) {
+    p = p.replace(/^(agrega(r)?|añad(e|ir)|anota(r)?|pon(er)?|compr[eé]|tengo|hay|quiero)\s+/, '').trim();
+    let qty = 1; let unit = '';
+    const w = p.split(/\s+/);
+    if (/^\d+([.,]\d+)?$/.test(w[0])) { qty = Number(w.shift().replace(',', '.')); } else if (NUM_WORDS[w[0]] !== undefined) { qty = NUM_WORDS[w.shift()]; }
+    if (w[0] === 'docena' || w[0] === 'docenas') { qty *= 12; w.shift(); unit = 'un'; } else if (w[0] && SPOKEN_UNITS.test(w[0])) { unit = w.shift(); }
+    if (w[0] === 'de') w.shift();
+    const name = w.join(' ').replace(/\s+de$/, '').trim();
+    const query = name.split(' ').map((x, i) => (i === 0 && x.length > 4 ? x.replace(/(?<=[aeiouáéíóú])s$|(?<=[^aeiou])es$/, '') : x)).join(' ');
+    if (name.length >= 2) out.push({ name: name.charAt(0).toUpperCase() + name.slice(1), query, qty: qty || 1, unit });
+  }
+  return out;
+}
+
+// ---------- Tiendas nuevas ----------
+// Tiendas de Shopify con catálogo público (products.json) que la app puede leer desde la página.
+export const SHOPIFY_STORES = [
+  { name: 'Piwen', host: 'piwen.cl', aisle: 'Frutos secos y semillas' },
+  { name: 'Puelo Café', host: 'puelocafe.cl', aisle: 'Desayuno' },
+  { name: 'Paramicafe', host: 'paramicafe.cl', aisle: 'Desayuno' },
+  { name: 'Salmon Marketplace', host: 'salmonmarketplace.cl', aisle: 'Pescados y mariscos' },
+  { name: 'YourGoal Nutrition', host: 'yourgoal.cl', aisle: 'Otros' },
+];
+const stripHtml = (h) => String(h || '').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+export function shopifyProduct(p, st) {
+  if (!p || !p.handle) return null;
+  const v = (p.variants || [])[0] || {};
+  const money = (x) => (x === null || x === undefined || x === '' ? null : Math.round(Number(x)) || null);
+  const price = money(v.price);
+  const list = money(v.compare_at_price);
+  const imgs = (p.images || []).map((i) => i.src).filter(Boolean);
+  const body = stripHtml(p.body_html);
+  const ingr = (body.match(/ingredientes?\s*:?\s*(.{10,400}?)(?:\.\s|$|informaci[oó]n nutricional|tabla)/i) || [])[1] || null;
+  return {
+    id: String(p.id), name: p.title, brand: p.vendor || st.name, url: `https://${st.host}/products/${p.handle}`,
+    img: imgs[0] || null, imgs: imgs.slice(0, 8), price, list: list && price && list > price ? list : null,
+    format: v.title && v.title !== 'Default Title' ? v.title : '', desc: body.slice(0, 600), ingredients: ingr, store: st.name,
+  };
+}
+export function itemFromShop(p, overrides = {}) {
+  const section = guessSection(p.name);
+  return {
+    name: p.name, section, category: aisleOf({ name: p.name, section }), emoji: guessEmoji(p.name, section), level: 3, min_level: 1,
+    image_url: p.img || null, product_ref: slugify(p.store) + ':' + p.id, note: p.url,
+    meta: { brand: p.brand, images: p.imgs || [], fmt: p.format || '', desc: p.desc || '', ingredients: p.ingredients || null,
+      links: { [p.store]: { url: p.url, name: p.name } }, pack: packFromName(p) },
+    ...overrides,
+  };
+}
+// Filtro local del catálogo de una tienda por las palabras buscadas.
+export function filterByWords(list, words, getText = (p) => p.name + ' ' + (p.brand || '')) {
+  const q = tokens(words);
+  if (!q.length) return [];
+  return list.filter((p) => { const t = tokens(getText(p)); return q.every((w) => t.some((x) => x.startsWith(w))); });
+}
+
+// ---------- Boletas por revisar ----------
+// Una línea de boleta es "segura" si su mejor coincidencia supera 0.8 y la segunda queda lejos.
+export function classifyLine(line, candidates, getName = (c) => c.name) {
+  const scored = candidates.map((c) => ({ c, s: matchScore(line.name, getName(c)) })).filter((x) => x.s >= 0.34)
+    .sort((a, b) => b.s - a.s).slice(0, 4);
+  const top = scored[0];
+  const sure = Boolean(top && top.s >= 0.8 && (!scored[1] || scored[1].s < top.s - 0.15));
+  return { sure, options: scored.map((x) => ({ ...x.c, score: Math.round(x.s * 100) / 100 })) };
+}
+
+// ---------- Gastos ----------
+export const monthKey = (d) => String(d || '').slice(0, 7);
+export function monthLabel(key) {
+  const M = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const [y, m] = key.split('-').map(Number);
+  return `${M[m - 1]} ${y}`;
+}
+export function shiftMonth(key, delta) {
+  const [y, m] = key.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return d.toISOString().slice(0, 7);
+}
+export function receiptTotal(r) {
+  if (Number(r.total) > 0) return Number(r.total);
+  return (r.lines || []).reduce((a, l) => a + (Number(l.price) || 0) * (l.weighed ? 1 : Number(l.qty) || 1), 0);
+}
+export function monthSpend(receipts, key) {
+  const list = receipts.filter((r) => monthKey(r.date) === key);
+  const byAisle = {};
+  for (const r of list) {
+    for (const l of r.lines || []) {
+      const a = l.aisle || aisleOf({ name: l.name });
+      byAisle[a] = (byAisle[a] || 0) + (Number(l.price) || 0) * (l.weighed ? 1 : Number(l.qty) || 1);
+    }
+  }
+  return { key, total: list.reduce((a, r) => a + receiptTotal(r), 0), receipts: list, byAisle };
+}
+// Promedio mensual de los n meses anteriores al mes indicado (meses sin boletas cuentan como 0
+// solo si caen después de la primera boleta registrada).
+export function monthAverage(receipts, key, n) {
+  const first = receipts.map((r) => monthKey(r.date)).filter(Boolean).sort()[0];
+  if (!first) return null;
+  const keys = Array.from({ length: n }, (_, i) => shiftMonth(key, -(i + 1))).filter((k) => k >= first);
+  if (!keys.length) return null;
+  const total = keys.reduce((a, k) => a + monthSpend(receipts, k).total, 0);
+  return { months: keys.length, avg: Math.round(total / keys.length), total };
+}
+export function cumulative(receipts, key, n) {
+  const keys = Array.from({ length: n }, (_, i) => shiftMonth(key, -i));
+  return { months: n, total: keys.reduce((a, k) => a + monthSpend(receipts, k).total, 0) };
+}
+export function monthSummaryText(receipts, key, householdName = 'la casa') {
+  const m = monthSpend(receipts, key);
+  const avg = monthAverage(receipts, key, 3);
+  const top = Object.entries(m.byAisle).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  return [`Gastos de ${householdName} en ${monthLabel(key)}: ${formatCLP(m.total)} en ${m.receipts.length} ${m.receipts.length === 1 ? 'boleta' : 'boletas'}.`,
+    avg ? `Promedio ${avg.months === 1 ? 'del mes anterior' : `de los ${avg.months} meses anteriores`}: ${formatCLP(avg.avg)}.` : '',
+    top.length ? 'Lo que más pesó: ' + top.map(([a, v]) => `${a} ${formatCLP(v)}`).join(', ') + '.' : ''].filter(Boolean).join('\n');
 }

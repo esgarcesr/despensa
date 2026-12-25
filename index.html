@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="styles.css?v=7c">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <header class="topbar">
@@ -33,15 +33,17 @@
     <button data-tab="despensa"><span>🥫</span>Despensa</button>
     <button data-tab="lista"><span>🛒</span>Lista</button>
     <button data-tab="ofertas"><span>🏷️</span>Ofertas</button>
+    <button data-tab="gastos"><span>💳</span>Gastos</button>
     <button data-tab="ajustes"><span>⚙️</span>Ajustes</button>
   </nav>
 
   <button id="fab" class="fab" aria-label="Agregar producto" hidden>＋</button>
+  <div id="fab-alerts" class="fab-alerts" hidden></div>
 
   <dialog id="editor"></dialog>
   <dialog id="zoom" class="zoom"></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script type="module" src="app.js?v=7c"></script>
+  <script type="module" src="app.js?v=8"></script>
 </body>
 </html>

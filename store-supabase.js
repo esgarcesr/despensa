@@ -4,14 +4,14 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appendPriceHistory } from './logic.js';
 
-export function createSupabaseStore(url, publishableKey) {
+export function createSupabaseStore(url, publishableKey, anonKey = '') {
   const sb = createClient(url, publishableKey, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
   });
   const listeners = new Set();
   let user = null;
   let channel = null;
-  const data = { household: null, members: [], items: [], stores: [], prices: [] };
+  const data = { household: null, members: [], items: [], stores: [], prices: [], pendingJoin: null };
 
   const emit = (info) => listeners.forEach((fn) => fn(info));
 
@@ -24,8 +24,14 @@ export function createSupabaseStore(url, publishableKey) {
     const memberships = check(await sb.from('household_members').select('household_id').eq('user_id', user.id).limit(1));
     if (!memberships.length) {
       data.household = null;
+      // ¿Pidió unirse a un hogar y espera respuesta?
+      const req = await sb.from('join_requests').select('status, display_name, created_at, households(name)')
+        .eq('user_id', user.id).order('created_at', { ascending: false }).limit(1);
+      const r = !req.error && req.data && req.data[0];
+      data.pendingJoin = r ? { status: r.status, household: (r.households || {}).name || '', at: r.created_at } : null;
       return false;
     }
+    data.pendingJoin = null;
     const hid = memberships[0].household_id;
     const [h, members, items, stores, prices] = await Promise.all([
       sb.from('households').select('*').eq('id', hid).single(),
@@ -98,6 +104,7 @@ export function createSupabaseStore(url, publishableKey) {
         items: data.items,
         stores: data.stores,
         prices: data.prices,
+        pendingJoin: data.pendingJoin,
       };
     },
     // Entrada con correo y contraseña. Cada persona crea su propia cuenta desde la app.
@@ -132,6 +139,42 @@ export function createSupabaseStore(url, publishableKey) {
       check(await sb.rpc('join_household', { p_code: code.trim().toUpperCase(), p_display_name: displayName }));
       await loadHousehold();
       emit({});
+    },
+    // Solicitudes para unirse a este hogar que esperan respuesta.
+    async joinRequests() {
+      if (!data.household) return [];
+      const r = await sb.from('join_requests').select('*').eq('household_id', hid()).eq('status', 'pendiente');
+      return r.error ? [] : r.data;
+    },
+    async answerJoin(userId, approve) {
+      check(await sb.rpc('answer_join', { p_household: hid(), p_user: userId, p_approve: Boolean(approve) }));
+      await loadHousehold();
+      emit({});
+    },
+    // Lee la página de un producto de otra tienda con la función "tienda" del proyecto.
+    async storePage(pageUrl, mode = 'product') {
+      const { data: s } = await sb.auth.getSession();
+      const token = s && s.session && s.session.access_token;
+      if (!token || !anonKey) throw new Error('Inicia sesión para leer otras tiendas');
+      const r = await fetch(url + '/functions/v1/tienda', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + anonKey, apikey: anonKey, 'x-user-token': token },
+        body: JSON.stringify({ url: pageUrl, mode }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ('La tienda no respondió (' + r.status + ')'));
+      return j;
+    },
+    // Archivos privados del hogar (gastos, boletas pendientes): depósito listas/<hogar>/<nombre>.
+    async privateJson(name) {
+      if (!data.household) return null;
+      const { data: blob, error } = await sb.storage.from('listas').download(hid() + '/' + name);
+      if (error || !blob) return null;
+      try { return JSON.parse(await blob.text()); } catch { return null; }
+    },
+    async savePrivateJson(name, obj) {
+      const body = new Blob([JSON.stringify(obj)], { type: 'application/json' });
+      check(await sb.storage.from('listas').upload(hid() + '/' + name, body, { upsert: true, contentType: 'application/json' }));
     },
     async renameHousehold(name) {
       check(await sb.from('households').update({ name }).eq('id', hid()));

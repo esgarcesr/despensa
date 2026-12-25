@@ -924,3 +924,130 @@ export function itemFromMine(p, overrides = {}) {
     ...overrides,
   };
 }
+
+// ---------- Búsqueda por foto ----------
+// Calidad de una foto en escala de grises (0-255): brillo medio, contraste (p95 - p5)
+// y nitidez (varianza del laplaciano). Sirve para decir por qué no se pudo leer.
+export function imageQuality(gray, w, h) {
+  const n = w * h;
+  if (!n) return { brightness: 0, contrast: 0, sharpness: 0, verdict: 'dark' };
+  const hist = new Array(256).fill(0);
+  let sum = 0;
+  for (let i = 0; i < n; i++) { hist[gray[i]]++; sum += gray[i]; }
+  const pct = (p) => { let acc = 0; const lim = n * p; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= lim) return v; } return 255; };
+  const brightness = sum / n;
+  const contrast = pct(0.95) - pct(0.05);
+  let s = 0, s2 = 0, m = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+      s += lap; s2 += lap * lap; m++;
+    }
+  }
+  const sharpness = m ? s2 / m - (s / m) ** 2 : 0;
+  let verdict = 'ok';
+  if (brightness < 55) verdict = 'dark';
+  else if (brightness > 225 && contrast < 40) verdict = 'bright';
+  else if (sharpness < 60) verdict = 'blurry';
+  else if (contrast < 35) verdict = 'flat';
+  return { brightness, contrast, sharpness, verdict };
+}
+
+// Estira el contraste entre los percentiles 2 y 98: aclara fotos oscuras y apagadas.
+export function enhanceGray(gray) {
+  const n = gray.length;
+  const hist = new Array(256).fill(0);
+  for (let i = 0; i < n; i++) hist[gray[i]]++;
+  const pct = (p) => { let acc = 0; const lim = n * p; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= lim) return v; } return 255; };
+  const lo = pct(0.02);
+  const hi = Math.max(lo + 1, pct(0.98));
+  const out = new Uint8ClampedArray(n);
+  for (let i = 0; i < n; i++) out[i] = ((gray[i] - lo) * 255) / (hi - lo);
+  return out;
+}
+
+// Umbral de Otsu: blanco y negro para envases con poco contraste.
+export function otsuThreshold(gray) {
+  const hist = new Array(256).fill(0);
+  for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+  const total = gray.length;
+  let sumAll = 0;
+  for (let v = 0; v < 256; v++) sumAll += v * hist[v];
+  let wB = 0, sumB = 0, best = 0, t = 127;
+  for (let v = 0; v < 256; v++) {
+    wB += hist[v];
+    if (!wB) continue;
+    const wF = total - wB;
+    if (!wF) break;
+    sumB += v * hist[v];
+    const mB = sumB / wB, mF = (sumAll - sumB) / wF;
+    const between = wB * wF * (mB - mF) ** 2;
+    if (between > best) { best = between; t = v; }
+  }
+  return t;
+}
+
+// Palabras de envase que no ayudan a buscar.
+const PACK_WORDS = new Set(['contenido', 'neto', 'ingredientes', 'informacion', 'nutricional', 'porcion', 'porciones',
+  'energia', 'kcal', 'proteinas', 'grasas', 'carbohidratos', 'sodio', 'azucares', 'total', 'elaborado', 'producto',
+  'chile', 'fecha', 'vencimiento', 'lote', 'consumir', 'antes', 'conservar', 'lugar', 'fresco', 'seco', 'alto',
+  'calorias', 'saturadas', 'importado', 'distribuido', 'www', 'com', 'gramos', 'litro', 'litros', 'aprox']);
+
+// De las palabras que leyó el OCR, se queda con las legibles (confianza >= 60) y útiles.
+export function ocrKeywords(words) {
+  const out = [];
+  for (const w of words || []) {
+    if ((w.confidence ?? 100) < 60) continue;
+    for (const t of tokens(w.text)) {
+      if (t.length < 3 || PACK_WORDS.has(t) || !/[aeiou]/.test(t)) continue;
+      if (!out.includes(t)) out.push(t);
+    }
+  }
+  return out;
+}
+
+// Busca entre los productos propios los que comparten más palabras con la foto.
+export function matchPhoto(keywords, products, getName = (p) => [p.name, p.brand].filter(Boolean).join(' '), max = 5) {
+  if (!keywords.length) return [];
+  const scored = [];
+  for (const p of products || []) {
+    const toks = tokens(getName(p));
+    if (!toks.length) continue;
+    let hit = 0;
+    for (const k of keywords) {
+      if (toks.some((w) => w === k || (k.length >= 4 && (w.startsWith(k) || k.startsWith(w)) && w.length >= 4))) hit++;
+    }
+    if (!hit) continue;
+    const score = hit / Math.min(toks.length, keywords.length);
+    if (hit >= 2 || score >= 0.6) scored.push({ p, hit, score });
+  }
+  return scored.sort((a, b) => b.hit - a.hit || b.score - a.score).slice(0, max).map((x) => x.p);
+}
+
+// Texto para la búsqueda en tiendas: las palabras más largas, hasta tres.
+export function photoQuery(keywords) {
+  return [...keywords].sort((a, b) => b.length - a.length).slice(0, 3).join(' ');
+}
+
+// Suaviza el ruido de una foto oscura (promedio 3x3) antes de estirar el contraste,
+// para que el grano no se convierta en letras falsas.
+export function smoothGray(gray, w, h) {
+  const out = new Uint8ClampedArray(gray.length);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          s += gray[yy * w + xx]; n++;
+        }
+      }
+      out[y * w + x] = s / n;
+    }
+  }
+  return out;
+}

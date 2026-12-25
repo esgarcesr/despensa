@@ -1,6 +1,6 @@
 // Guarda la app para que abra rápido y funcione sin conexión (los datos compartidos
 // necesitan internet). Al publicar una versión nueva, subir el número de CACHE.
-const CACHE = 'despensa-v7';
+const CACHE = 'despensa-v7c';
 const FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'config.js',
   'store-local.js', 'store-supabase.js', 'manifest.webmanifest', 'catalog.json', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',

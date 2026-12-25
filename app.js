@@ -11,7 +11,8 @@ import {
   storeSearchUrl, tottusProduct, itemFromTottus, linkOf, withLink, detectReceiptChain, listReason, setListRules, listRules,
   suggestions, splitBasket,
   IMPORTANCE, importanceOf, nextAlertChange, formatOf, shortName, qtyLabel, imagesOf, itemFromMine,
-} from './logic.js?v=7';
+  imageQuality, enhanceGray, smoothGray, otsuThreshold, ocrKeywords, matchPhoto, photoQuery,
+} from './logic.js?v=7c';
 
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.23.0/umd/index.min.js';
 const AUTO_KEY = 'despensa-auto-jumbo';
@@ -263,28 +264,126 @@ function pickResult(kind, i) {
 }
 
 // ---------- Foto del producto ----------
+const QUALITY_TIP = {
+  dark: 'La foto salió oscura. Acércate a una luz o enciende el flash.',
+  bright: 'La foto salió con mucho brillo. Inclina el envase para quitar el reflejo.',
+  blurry: 'La foto salió movida. Apoya el codo y espera a que la cámara enfoque.',
+  flat: 'El envase se ve con poco contraste. Prueba con la cara donde está el nombre grande.',
+};
+
+// Carga la foto en un lienzo de hasta 1600 px y devuelve sus versiones para leer.
+async function photoCanvases(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * k));
+  const h = Math.max(1, Math.round(bmp.height * k));
+  const base = document.createElement('canvas');
+  base.width = w; base.height = h;
+  const ctx = base.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0, w, h);
+  const px = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8ClampedArray(w * h);
+  for (let i = 0, j = 0; j < gray.length; i += 4, j++) gray[j] = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+  const quality = imageQuality(gray, w, h);
+  const toCanvas = (g) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d');
+    const img = cx.createImageData(w, h);
+    for (let j = 0, i = 0; j < g.length; j++, i += 4) { img.data[i] = img.data[i + 1] = img.data[i + 2] = g[j]; img.data[i + 3] = 255; }
+    cx.putImageData(img, 0, 0);
+    return c;
+  };
+  // En fotos oscuras o apagadas, suavizar antes evita que el grano se lea como letras.
+  const noisy = quality.verdict === 'dark' || quality.verdict === 'flat';
+  const enhanced = enhanceGray(noisy ? smoothGray(gray, w, h) : gray);
+  const t = otsuThreshold(enhanced);
+  const bw = enhanced.map((v) => (v > t ? 255 : 0));
+  const rotate = (c) => {
+    const r = document.createElement('canvas');
+    r.width = c.height; r.height = c.width;
+    const rx = r.getContext('2d');
+    rx.translate(r.width, 0); rx.rotate(Math.PI / 2); rx.drawImage(c, 0, 0);
+    return r;
+  };
+  const sharp = toCanvas(enhanced);
+  return { bmp, quality, sharp, bw: toCanvas(bw), rotated: rotate(sharp) };
+}
+
 async function photoSearch(file) {
-  $('#sync').textContent = 'Leyendo la foto…';
+  const say = (t) => { $('#sync').textContent = t; };
+  say('Leyendo la foto…');
   try {
+    const pics = await photoCanvases(file);
     if ('BarcodeDetector' in window) {
       const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code'] });
-      const bmp = await createImageBitmap(file);
-      const codes = await det.detect(bmp).catch(() => []);
-      if (codes.length) { $('#sync').textContent = ''; return onScanResult(codes[0].rawValue); }
+      for (const src of [pics.bmp, pics.sharp, pics.bw]) {
+        const codes = await det.detect(src).catch(() => []);
+        if (codes.length) { say(''); return onScanResult(codes[0].rawValue); }
+      }
     }
-    const text = await ocrImage(file);
-    $('#sync').textContent = '';
-    const digits = (text.match(/\b\d{8,14}\b/) || [])[0];
-    if (digits && normalizeBarcode(digits)) return onBarcode(digits);
-    const words = tokens(text).filter((w) => w.length >= 4 && !/^\d+$/.test(w));
-    const pick = [...new Set(words)].sort((a, b) => b.length - a.length).slice(0, 3).join(' ');
-    if (!pick) { toast('No pude leer el envase. Prueba con más luz o busca por nombre.'); return openStoreSearch(''); }
-    toast(`Leí: ${pick}`);
-    return openStoreSearch(pick);
+    const mine = await loadMine();
+    const pantry = store.getState().items || [];
+    const pantryName = (p) => [p.name, (p.meta || {}).brand].filter(Boolean).join(' ');
+    const keywords = [];
+    const tries = [['sharp', 'Leyendo el envase…'], ['bw', 'Probando con más contraste…'], ['rotated', 'Probando girada…']];
+    if (!window.Tesseract) await loadScript(TESSERACT);
+    const worker = await window.Tesseract.createWorker('spa');
+    try {
+      for (const [key, msg] of tries) {
+        say(msg);
+        const r = await ocrWords(pics[key], worker);
+        const digits = (r.text.match(/\b\d{8,14}\b/) || [])[0];
+        if (digits && normalizeBarcode(digits)) { say(''); return onBarcode(digits); }
+        for (const k of ocrKeywords(r.words)) if (!keywords.includes(k)) keywords.push(k);
+        if (matchPhoto(keywords, pantry, pantryName).length || matchPhoto(keywords, mine).length || keywords.length >= 4) break;
+      }
+    } finally {
+      await worker.terminate();
+    }
+    say('');
+    openPhotoResult({
+      quality: pics.quality,
+      keywords,
+      pantry: matchPhoto(keywords, pantry, pantryName),
+      mine: matchPhoto(keywords, mine),
+    });
   } catch (e) {
-    $('#sync').textContent = '';
+    say('');
     showError(e);
   }
+}
+
+// Resultado de la foto: primero lo tuyo, luego la búsqueda en tiendas, y si no hay nada, qué hacer.
+function openPhotoResult({ quality, keywords, pantry, mine }) {
+  const q = photoQuery(keywords);
+  ui.results = { ...(ui.results || {}), mine };
+  const tip = quality.verdict !== 'ok' ? `<p class="hint warn">${esc(QUALITY_TIP[quality.verdict])}</p>` : '';
+  const retry = `<label class="add-opt"><span class="ico">📷</span><b>Tomar otra foto</b><small>Con más luz, de frente al nombre</small>
+      <input type="file" accept="image/*" capture="environment" data-input="photo-search" hidden></label>`;
+  const fallbacks = `<div class="add-menu">
+      ${retry}
+      <button type="button" class="add-opt" data-action="scan"><span class="ico">▥</span><b>Escanear el código de barras</b><small>Lo más seguro: está atrás del envase</small></button>
+      <button type="button" class="add-opt" data-action="search-stores" data-q="${esc(q)}"><span class="ico">🔎</span><b>Buscar por nombre</b><small>${q ? 'Con lo que alcancé a leer' : 'Escribe el producto'}</small></button>
+    </div>`;
+  const row = (p, html) => `<div class="result-row">${html}</div>`;
+  const pantryRows = pantry.map((it) => row(it, `${thumb(it, true)}
+      <div class="info"><div class="name wrap">${esc(it.name)}</div><div class="meta">Ya está en tu despensa</div></div>
+      <button type="button" data-action="detail" data-id="${esc(it.id)}">Ver</button>`)).join('');
+  const mineRows = mine.map((p, i) => row(p, `${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : '<span class="emoji small">🛒</span>'}
+      <div class="info"><div class="name wrap">${esc(p.name)}</div><div class="meta">${[p.brand, p.fmt].filter(Boolean).map(esc).join(' · ')}</div></div>
+      <button type="button" class="primary" data-action="pick-result" data-kind="mine" data-index="${i}" aria-label="Agregar ${esc(p.name)}">＋</button>`)).join('');
+  const found = pantry.length || mine.length;
+  editor.innerHTML = `<form method="dialog" data-form="none">
+    <h2>${found ? '¿Es alguno de estos?' : 'No encontré el producto'}</h2>
+    ${keywords.length ? `<p class="hint">Leí: ${esc(keywords.slice(0, 6).join(', '))}</p>` : '<p class="hint">No alcancé a leer palabras en el envase.</p>'}
+    ${tip}
+    ${pantryRows ? `<h3>En tu despensa</h3>${pantryRows}` : ''}
+    ${mineRows ? `<h3>Lo que ya compras</h3>${mineRows}` : ''}
+    ${found ? '<h3>¿No es ninguno?</h3>' : ''}
+    ${fallbacks}
+  </form>`;
+  if (!editor.open) editor.showModal();
 }
 
 // Código QR o de barras: enlace de tienda, código de producto o texto para buscar.
@@ -1310,6 +1409,15 @@ function loadScript(src) {
   });
 }
 
+// OCR con palabras y su confianza (para descartar lo que leyó mal).
+async function ocrWords(source, worker) {
+  const { data } = await worker.recognize(source, {}, { text: true, blocks: true });
+  const words = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) for (const w of l.words || []) words.push({ text: w.text, confidence: w.confidence });
+  if (!words.length && data.text) for (const t of data.text.split(/\s+/)) words.push({ text: t, confidence: data.confidence ?? 70 });
+  return { text: data.text || '', words };
+}
+
 async function ocrImage(source) {
   if (!window.Tesseract) await loadScript(TESSERACT);
   const worker = await window.Tesseract.createWorker('spa');
@@ -2005,6 +2113,6 @@ document.addEventListener('keydown', (e) => {
 editor.addEventListener('close', () => { if (scanStop) { scanStop(); scanStop = null; } });
 
 // Para las pruebas automáticas: leer texto de boleta sin pasar por el lector de fotos.
-window.__despensa = { importReceiptText, loadCatalog, loadMine, onBarcode, openAddMenu, openDetail, searchStores };
+window.__despensa = { importReceiptText, loadCatalog, loadMine, onBarcode, openAddMenu, openDetail, openPhotoResult, searchStores };
 
 start();

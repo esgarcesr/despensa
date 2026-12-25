@@ -352,3 +352,4 @@ button.qtag.pronto { background: var(--pronto); color: #fff; }
 main { padding-bottom: 96px; }
 .prod:focus-visible, .tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .empty.big .primary { margin-top: 10px; }
+.hint.warn { color: var(--warn, #b35c00); font-weight: 600; }

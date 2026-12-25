@@ -11,7 +11,7 @@ import {
   storeSearchUrl, tottusProduct, itemFromTottus, linkOf, withLink, detectReceiptChain, listReason, setListRules, listRules,
   suggestions, splitBasket,
   IMPORTANCE, importanceOf, nextAlertChange, formatOf, shortName, qtyLabel, imagesOf, itemFromMine,
-} from './logic.js';
+} from './logic.js?v=7';
 
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.23.0/umd/index.min.js';
 const AUTO_KEY = 'despensa-auto-jumbo';

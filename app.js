@@ -1,4 +1,4 @@
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_ANON_KEY } from './config.js?v=8';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_ANON_KEY } from './config.js?v=9';
 import { createLocalStore } from './store-local.js';
 import {
   LEVELS, SECTIONS, CHAINS, CATEGORIES, guessEmoji, guessCategory, priority, isOnList,
@@ -16,7 +16,8 @@ import {
   nutritionFromPer100, nutritionFromOff, nutritionFromTable, nutritionSvg, householdNutrition, altoEn, isLiquid,
   packOf, packFromName, unitsPatch, unitsText, parseSpoken, SHOPIFY_STORES, shopifyProduct, itemFromShop, filterByWords,
   classifyLine, monthKey, monthLabel, shiftMonth, monthSpend, monthAverage, cumulative, monthSummaryText, receiptTotal,
-} from './logic.js?v=8';
+  usageStats, lotsOf, addLot, removeLot, useFromLots, lotStatus,
+} from './logic.js?v=9';
 
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.23.0/umd/index.min.js';
 const AUTO_KEY = 'despensa-auto-jumbo';
@@ -28,6 +29,9 @@ const AUTO_CHAINS = ['Jumbo', 'Tottus'];
 // Todo cambio de un producto pasa por aquí para registrar compras y agotados (predicción y resumen semanal).
 async function update(id, patch, boughtQty) {
   const item = store.getState().items.find((x) => x.id === id);
+  if (item && patch.quantity !== undefined && patch.quantity !== null && Number(patch.quantity) < Number(item.quantity) && lotsOf(item).length > 1 && !patch.meta) {
+    patch = { ...patch, ...useFromLots(item, Number(item.quantity) - Number(patch.quantity)) };
+  }
   return store.updateItem(id, withEvents(item, patch, new Date().toISOString(), boughtQty));
 }
 
@@ -152,7 +156,7 @@ async function start() {
   applyTheme(ui.theme);
   applyDesign(ui.design);
   if (SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY) {
-    const { createSupabaseStore } = await import('./store-supabase.js?v=8');
+    const { createSupabaseStore } = await import('./store-supabase.js?v=9');
     store = createSupabaseStore(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_ANON_KEY);
   } else {
     store = createLocalStore();
@@ -531,7 +535,10 @@ function toast(text) {
 
 function showError(e) {
   console.error(e);
-  toast('Error: ' + (e && e.message ? e.message : e));
+  const msg = String(e && e.message ? e.message : e);
+  if (/signups? not allowed|signup is disabled/i.test(msg)) return toast('El registro está cerrado. Pide a quien administra la despensa que lo abra.');
+  if (/invalid login credentials/i.test(msg)) return toast('Correo o contraseña incorrectos.');
+  toast('Error: ' + msg);
 }
 
 async function act(fn) {
@@ -777,6 +784,7 @@ function renderHome(s) {
       <p class="hint">Parte con los productos que compras habitualmente: salen de tus boletas, con foto y formato.</p>
       <button type="button" class="primary" data-action="open-base">Elegir lo que compro</button>
       <p class="hint">O toca ＋ para buscar en los supermercados.</p>
+      <button type="button" class="link" data-action="help">Cómo usar la despensa</button>
     </section>`;
   }
   return `
@@ -961,6 +969,10 @@ function renderSettings(s) {
       ${shared ? '<p class="hint">Quien se una con el código queda esperando hasta que alguien del hogar lo apruebe aquí.</p>' : ''}
     </section>
     ${joinRequestsBlock()}
+    <section class="card row">
+      <span style="flex:1"><b>Cómo usar la despensa</b><br><span class="hint">Qué hacer en cada parte de la app</span></span>
+      <button type="button" class="primary" data-action="help">Ver guía</button>
+    </section>
     <section class="card">
       <h2>Apariencia</h2>
       <div class="seg" role="group" aria-label="Tema">${[['light', 'Claro'], ['dark', 'Oscuro'], ['auto', 'Según el sistema']].map(([v, l]) => `<button type="button" class="${ui.theme === v ? 'on' : ''}" data-action="theme" data-value="${v}">${l}</button>`).join('')}</div>
@@ -1015,7 +1027,7 @@ function renderSettings(s) {
       <p>${shared ? 'Conectado como ' + esc(s.me && s.me.name) : 'Modo local, sin cuenta.'}</p>
       ${shared ? '<button data-action="sign-out">Salir</button>' : ''}
     </section>
-    <p class="hint center">Despensa v8</p>`;
+    <p class="hint center">Despensa v9</p>`;
 }
 
 // ---------- Editor de producto ----------
@@ -1069,7 +1081,7 @@ function openEditor(id, prefill = {}) {
       </div>
     </details>
     <div class="row">
-      <label>Vence el <input name="expires_on" type="date" value="${esc(it ? it.expires_on || '' : prefill.expires_on || '')}"></label>
+      <label>Vence el <input name="expires_on" type="date" value="${esc(it ? it.expires_on || '' : prefill.expires_on || '')}"${it && lotsOf(it).length > 1 ? ' readonly title="Tiene varias fechas: edítalas en la ficha"' : ''}></label>
       <label>Código de barras <input name="barcode" inputmode="numeric" value="${esc(it ? it.barcode || '' : prefill.barcode || '')}" class="short"></label>
     </div>
     <label>Nota o enlace <input name="note" value="${esc(it ? it.note || '' : prefill.note || '')}" placeholder="Marca, tamaño o dirección del producto"></label>
@@ -1117,6 +1129,7 @@ async function openDetail(id) {
       : `<div class="gallery"><div class="gal-emoji">${esc(it.emoji || guessEmoji(it.name, it.section))}</div></div>`}
     <h2>${esc(shortName(it))}</h2>
     <p class="fmt">${[brand, formatOf(it), it.section].filter(Boolean).map(esc).join(' · ')}</p>
+    ${lotsBlock(it)}
     <p class="ingr" data-ingr>${ingr ? `<b>Ingredientes:</b> ${esc(ingr)}${m.ingredients_note ? ` <span class="hint warn">${esc(m.ingredients_note)}</span>` : ''}` : genericOf(it) ? '<b>Ingredientes:</b> ' + esc(it.name) + ' (producto natural, sin ingredientes agregados).' : m.ingredients_missing ? '<span class="hint">No encontré los ingredientes de este producto. Puedes copiarlos del envase con «Agregar información nutricional».</span>' : '<span class="hint">Buscando ingredientes…</span>'}</p>
     ${nut && nut.note ? `<p class="hint warn">${esc(nut.note)}</p>` : ''}
     <h3>¿Cuánto queda?</h3>
@@ -1127,6 +1140,7 @@ async function openDetail(id) {
       </div>`
       : `<div class="levels4" role="group" aria-label="Nivel">${LEVELS.map((l) => `<button type="button" class="l${l.value}${Number(it.level) === l.value ? ' on' : ''}" data-action="level" data-id="${esc(it.id)}" data-level="${l.value}" aria-pressed="${Number(it.level) === l.value}">${l.label}</button>`).join('')}</div>`}
     ${unitsBlock(it)}
+    ${usageBlock(it)}
     <h3>Importancia</h3>
     <div class="seg" role="group" aria-label="Importancia">${IMPORTANCE.map((x) => `<button type="button" class="${imp === x.value ? 'on' : ''}" data-action="importance" data-id="${esc(it.id)}" data-value="${x.value}">${x.label}</button>`).join('')}</div>
     <p class="hint">${esc(IMPORTANCE.find((x) => x.value === imp).hint)}.</p>
@@ -1161,6 +1175,50 @@ async function openDetail(id) {
   if (!m.enriched) enrichItem(it, c).then((changed) => { if (changed && editor.open && ui.detailId === it.id) openDetail(it.id); }).catch(() => {});
 }
 
+// Vencimientos: una fila por fecha (lote), la más próxima primero.
+function lotsBlock(it) {
+  const lots = lotsOf(it);
+  const fmt = (d) => d.split('-').reverse().join('/');
+  return `<div class="lots" data-lots>
+    ${lots.length ? lots.map((l) => { const st = lotStatus(l.date); return `<div class="lot ${st.kind}"><span><b>Vence ${esc(fmt(l.date))}</b> · ${esc(st.label)}</span><span>${esc(l.qty)} un <button type="button" class="link" data-action="lot-remove" data-id="${esc(it.id)}" data-lot="${esc(l.id)}" aria-label="Quitar vencimiento del ${esc(fmt(l.date))}">✕</button></span></div>`; }).join('')
+      : '<p class="hint">Sin fecha de vencimiento anotada.</p>'}
+    <details${lots.length ? '' : ''}><summary>Agregar fecha de vencimiento</summary>
+      <div class="row"><input type="date" name="lot-date" aria-label="Fecha de vencimiento"><input type="number" name="lot-qty" min="1" step="1" value="1" class="short" aria-label="Unidades con esa fecha"> un
+      <button type="button" class="primary" data-action="lot-add" data-id="${esc(it.id)}">Agregar</button></div>
+      <p class="hint">Si tienes unidades con fechas distintas, agrega una fila por fecha. Al usar unidades se descuentan primero las que vencen antes.</p>
+    </details>
+  </div>`;
+}
+async function lotAction(id, how, lotId) {
+  const it = store.getState().items.find((x) => x.id === id);
+  if (!it) return;
+  if (how === 'add') {
+    const date = editor.querySelector('[name="lot-date"]').value;
+    const qty = Number(editor.querySelector('[name="lot-qty"]').value) || 1;
+    if (!date) return toast('Elige la fecha de vencimiento');
+    await store.updateItem(id, addLot(it, date, qty));
+  } else {
+    await store.updateItem(id, removeLot(it, lotId));
+  }
+  openDetail(id);
+}
+
+// Cada cuánto se usa: compras, cuánto dura y unidades por semana.
+function usageBlock(it) {
+  const u = usageStats(it);
+  const fmt = (d) => d.split('-').reverse().join('/');
+  const lines = [];
+  if (!u.buys) lines.push('Todavía no hay compras registradas. Marca «Lo compré» o suma unidades cada vez que compres, y aquí verás cada cuánto lo usan.');
+  else {
+    lines.push(`${u.buys} ${u.buys === 1 ? 'compra registrada' : 'compras registradas'} desde el ${fmt(u.firstBuy)}; la última hace ${u.sinceLast} ${u.sinceLast === 1 ? 'día' : 'días'}.`);
+    if (u.everyDays) lines.push(`Lo compran cada ${u.everyDays} días en promedio.`);
+    if (u.lastedDays) lines.push(`Cada compra dura unos ${u.lastedDays} días hasta acabarse.`);
+    if (u.perWeek) lines.push(`Usan unas ${String(u.perWeek).replace('.', ',')} unidades por semana.`);
+    if (u.buys === 1 && !u.lastedDays) lines.push('Con la próxima compra, o cuando se acabe, calculo cuánto dura.');
+  }
+  return `<h3>Uso</h3><div class="usage">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}</div>`;
+}
+
 function nutritionTable(nut) {
   return `<div class="table-wrap"><table class="nutri"><thead><tr><th></th><th>${esc(nut.per || '100 g')}</th></tr></thead>
     <tbody>${nut.rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join('')}</tbody></table></div>
@@ -1176,6 +1234,7 @@ function unitsBlock(it) {
       <p class="meta">${has ? esc(unitsText(it)) : 'Todavía no cuentas unidades de este producto.'}</p>
       <label>Unidades por envase <input type="number" min="1" step="1" inputmode="numeric" name="u-pack" value="${esc(pack)}" class="short"></label>
       <div class="row"><label>Compré <input type="number" min="1" step="1" inputmode="numeric" name="u-packs" value="1" class="short"> ${pack > 1 ? 'envases' : 'unidades'}</label>
+        <label>vencen el <input type="date" name="u-date" aria-label="Vencen el (opcional)"></label>
         <button type="button" class="primary" data-action="units-add" data-id="${esc(it.id)}">Sumar</button></div>
       <div class="row"><label>Total de unidades <input type="number" min="0" step="any" inputmode="decimal" name="u-total" value="${esc(has ? it.quantity : '')}" class="short" placeholder="—"></label>
         <button type="button" data-action="units-set" data-id="${esc(it.id)}">Fijar total</button></div>
@@ -1190,6 +1249,11 @@ async function applyUnits(id, how) {
   const patch = how === 'add'
     ? unitsPatch(it, { packs: Number(val('u-packs')) || 1, perPack: val('u-pack') })
     : unitsPatch(it, { total: val('u-total') === '' ? 0 : Number(val('u-total')), perPack: val('u-pack') });
+  const date = how === 'add' ? val('u-date') : '';
+  if (date) {
+    const added = (Number(val('u-packs')) || 1) * (Number(val('u-pack')) > 0 ? Number(val('u-pack')) : 1);
+    Object.assign(patch, addLot({ ...it, meta: patch.meta }, date, added));
+  }
   await update(id, patch, how === 'add' ? Number(val('u-packs')) || 1 : undefined);
   toast(how === 'add' ? 'Compra sumada' : 'Total actualizado');
   openDetail(id);
@@ -2230,6 +2294,31 @@ async function addVoice() {
   toast(`${added} agregados${bumped ? ` y ${bumped} sumados` : ''}`);
 }
 
+// ---------- Cómo usar la app ----------
+const HELP = [
+  ['🏠', 'Inicio', 'Muestra lo que hay que comprar ya, lo que se acabará pronto y lo que tiene suficiente. Toca una cifra para ir a esa lista. Arriba aparecen los productos que cambian de alerta en los próximos días y las ofertas de lo que falta.'],
+  ['➕', 'Agregar productos (botón ＋)', 'Elige cómo: buscar en supermercados (incluye frutas y verduras sin marca), código de barras, código QR, foto del producto, dictar por voz, «Lo que compras» o una boleta. Escribir a mano queda al final, para cuando lo demás no encuentra el producto. Si pegas el enlace de un producto de cualquier tienda, la app lee su nombre, fotos e ingredientes.'],
+  ['📋', 'Ficha de un producto', 'Toca cualquier producto. Arriba ves sus fechas de vencimiento; las fotos se deslizan y la segunda es la información nutricional. Debajo: cuánto queda, unidades (compré, por envase, total), cada cuánto lo usan, importancia, alertas, precios y tiendas.'],
+  ['📅', 'Vencimientos', 'En la ficha, «Agregar fecha de vencimiento». Si tienes unidades con fechas distintas, agrega una fila por fecha. Al usar unidades se descuentan primero las que vencen antes. Los productos por vencer se marcan en Inicio y en la Despensa.'],
+  ['🔢', 'Cantidades', 'Toca la etiqueta de cantidad de un producto (Lleno, Medio, x3) para bajarla de a una sin abrir la ficha. En la ficha puedes sumar una compra o fijar el total de unidades.'],
+  ['🥫', 'Despensa', 'Todos los productos, por tipo (como los pasillos del supermercado), por lugar de la casa o todo junto. El buscador de arriba filtra por nombre.'],
+  ['🛒', 'Lista de compras', 'Se arma sola con lo que se acaba, ordenada por pasillo. Puedes agregar algo a mano. Al comprar, marca cada producto y queda como Lleno.'],
+  ['🏷️', 'Ofertas', 'Muestra los productos de la lista que están más baratos en tus supermercados y cuánto saldría la compra en cada uno.'],
+  ['🧾', 'Boletas', 'En ＋ → «Boleta o pedido», sube una foto o el PDF. La app pregunta uno a uno los productos que no reconoce, luego muestra una lista para revisar con «Editar» y nada se agrega hasta tocar «Aprobar lista». Si dejas una a medias, aparece un aviso rojo bajo el ＋.'],
+  ['💳', 'Gastos', 'Cada boleta aprobada suma al mes. Ves el total del mes, el gasto por tipo de producto, promedios de 3, 6 y 12 meses y el acumulado. El día 1 aparece el resumen del mes anterior.'],
+  ['👥', 'Compartir', 'Los cambios de una persona aparecen al instante en el teléfono de la otra. Para sumar a alguien: Ajustes → «Compartir invitación»; esa persona entra con su cuenta, pone el código y alguien del hogar la aprueba en Ajustes.'],
+  ['⚙️', 'Ajustes', 'Tus supermercados, tema claro u oscuro, diseño, vista de los productos y cada cuánto avisar antes de que algo se acabe.'],
+];
+function openHelp() {
+  editor.innerHTML = `<form method="dialog" data-form="none" class="help">
+    <h2>Cómo usar la despensa</h2>
+    <p class="hint">Toca cada parte para ver qué hacer.</p>
+    ${HELP.map(([ico, title, text], i) => `<details${i === 0 ? ' open' : ''}><summary><span class="help-ico">${ico}</span> ${esc(title)}</summary><p>${esc(text)}</p></details>`).join('')}
+    <div class="row actions"><button type="button" class="primary" data-action="close-editor">Entendido</button></div>
+  </form>`;
+  if (!editor.open) editor.showModal();
+}
+
 // ---------- Diseños ----------
 const DESIGNS = [
   ['clasico', 'Clásico', 'Verde, tarjetas blancas'],
@@ -2581,6 +2670,9 @@ document.addEventListener('click', async (e) => {
       return act(async () => { const g = await loadExpenses(); g.receipts = g.receipts.filter((r) => r.id !== el.dataset.id); await saveExpenses(g); render(); });
     case 'join-answer': return act(async () => { await store.answerJoin(el.dataset.user, el.dataset.ok === '1'); await refreshJoinRequests(); toast(el.dataset.ok === '1' ? 'Aprobado: ya comparte la despensa' : 'Solicitud rechazada'); render(); });
     case 'design': applyDesign(el.dataset.value); return render();
+    case 'help': return openHelp();
+    case 'lot-add': return act(() => lotAction(el.dataset.id, 'add'));
+    case 'lot-remove': return act(() => lotAction(el.dataset.id, 'remove', el.dataset.lot));
     case 'join-check': return act(async () => { await store.reload(); render(); if (!store.getState().household) toast('Todavía no te aprueban'); });
     case 'add-manual': return openEditor(null);
     case 'open-catalog': return openCatalogBase(s, await loadCatalog());

@@ -410,3 +410,21 @@ html[data-design="pasillo"] .block:nth-of-type(5n+2) > h2 { border-color: #f4a26
 html[data-design="pasillo"] .block:nth-of-type(5n+3) > h2 { border-color: #2a9d8f; }
 html[data-design="pasillo"] .block:nth-of-type(5n+4) > h2 { border-color: #457b9d; }
 html[data-design="pasillo"] .block:nth-of-type(5n) > h2 { border-color: #9b5de5; }
+
+/* v9: vencimientos por lote, uso y guía */
+.lots { margin: 10px 0 6px; display: grid; gap: 6px; }
+.lots .lot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2, rgba(0,0,0,.04)); font-size: .95rem; }
+.lots .lot.vencido, .lots .lot.hoy { background: rgba(220, 38, 38, .12); color: #b91c1c; }
+.lots .lot.pronto { background: rgba(234, 88, 12, .12); color: #c2410c; }
+.lots .lot.semana { background: rgba(202, 138, 4, .12); }
+.lots details summary { cursor: pointer; color: var(--accent, #2563eb); font-weight: 600; padding: 4px 0; }
+.lots .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.usage p { margin: 4px 0; }
+.help details { border-bottom: 1px solid var(--border, rgba(0,0,0,.1)); padding: 8px 0; }
+.help summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; gap: 8px; align-items: center; }
+.help summary::-webkit-details-marker { display: none; }
+.help-ico { width: 1.6em; text-align: center; }
+.help details p { margin: 6px 0 2px 2.2em; line-height: 1.45; }
+@media (prefers-color-scheme: dark) { html:not([data-theme="light"]) .lots .lot.vencido, html:not([data-theme="light"]) .lots .lot.hoy { color: #fca5a5; } html:not([data-theme="light"]) .lots .lot.pronto { color: #fdba74; } }
+html[data-theme="dark"] .lots .lot.vencido, html[data-theme="dark"] .lots .lot.hoy { color: #fca5a5; }
+html[data-theme="dark"] .lots .lot.pronto { color: #fdba74; }

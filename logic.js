@@ -343,6 +343,7 @@ const SECTION_HINTS = [
   [/papel higi|confort|shampoo|champ|acondicionador|jab[oó]n|pasta dental|pasta de dientes|cepillo|desodorante|hilo dental|pa[nñ]uelo|afeitar|toallas? (higi|h[uú]med)/, 'Baño'],
   [/helado|congelad|hamburguesa|nugget/, 'Congelador'],
   [/leche|yogur|queso|quesillo|mantequilla|margarina|crema|jam[oó]n|huevo|manjar/, 'Refrigerador'],
+  [/pasta de tomate|salsa de tomate|pur[eé] de tomate|tomates? en lata|en lata|conserva/, 'Despensa'],
   [/pl[aá]tano|manzana|naranja|lim[oó]n|palta|tomate|papa\b|papas\b|cebolla|ajo\b|lechuga|zanahoria|piment[oó]n|pepino|zapallo|fruta|verdura/, 'Frutas y verduras'],
   [/perro|gato|mascota|arena sanitaria/, 'Mascotas'],
 ];
@@ -1084,6 +1085,7 @@ const AISLE_HINTS = [
   [/pollo|pechuga|trutro|carne|vacuno|cerdo|lomo|posta|molida|filete|costilla|pavo\b|cordero|bistec|asiento|sobrecostilla/, 'Carnes'],
   [/\bpan\b|marraqueta|hallulla|baguette|pan de molde|tortilla|pita|queque/, 'Panadería'],
   [/nuez|nueces|almendra|man[ií]\b|caj[uú]|pistacho|avellana|ch[ií]a|linaza|semilla|maravilla|frutos secos|mix de/, 'Frutos secos y semillas'],
+  [/pasta de tomate|salsa de tomate|pur[eé] de tomate|tomates? en lata|tomates? triturad|tomates? pelad|conserva|en lata/, 'Abarrotes'],
   [/pl[aá]tano|manzana|naranja|mandarina|lim[oó]n|palta|pera\b|uva|frutilla|ar[aá]ndano|frambuesa|kiwi|pi[nñ]a|mango|durazno|nectar[ií]n|ciruela|mel[oó]n|sand[ií]a|cereza|damasco|higo|tomate|papa\b|papas\b|camote|cebolla|ajo\b|lechuga|escarola|zanahoria|piment[oó]n|pepino|zapallo|br[oó]coli|coliflor|espinaca|repollo|choclo|champi[nñ][oó]n|apio|betarraga|esp[aá]rrago|berenjena|poroto verde|r[uú]cula|kale|rabanito|hinojo|perejil|cilantro|albahaca|fruta|verdura/, 'Frutas y verduras'],
   [/caf[eé]|t[eé]\b|cereal|avena|granola|mermelada|miel|cacao|chocolate en polvo|leche en polvo/, 'Desayuno'],
   [/galleta|chocolate|dulce|caramelo|papas fritas|snack|ramitas|gomita|barra de cereal|barrita|alfajor|chicle/, 'Snacks y dulces'],
@@ -1490,4 +1492,74 @@ export function monthSummaryText(receipts, key, householdName = 'la casa') {
   return [`Gastos de ${householdName} en ${monthLabel(key)}: ${formatCLP(m.total)} en ${m.receipts.length} ${m.receipts.length === 1 ? 'boleta' : 'boletas'}.`,
     avg ? `Promedio ${avg.months === 1 ? 'del mes anterior' : `de los ${avg.months} meses anteriores`}: ${formatCLP(avg.avg)}.` : '',
     top.length ? 'Lo que más pesó: ' + top.map(([a, v]) => `${a} ${formatCLP(v)}`).join(', ') + '.' : ''].filter(Boolean).join('\n');
+}
+
+// =====================================================================
+// v9: uso de cada producto y vencimientos por lote.
+// =====================================================================
+
+// Cuánto se usa un producto, a partir de sus compras ("buy") y agotados ("out").
+export function usageStats(item, now = new Date()) {
+  const ev = (Array.isArray(item && item.history) ? item.history : [])
+    .map((e) => ({ t: e.t, at: Date.parse(e.at), qty: Number(e.qty) || 1 })).filter((e) => Number.isFinite(e.at)).sort((a, b) => a.at - b.at);
+  const buys = ev.filter((e) => e.t === 'buy');
+  const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
+  const out = { buys: buys.length, firstBuy: buys[0] ? new Date(buys[0].at).toISOString().slice(0, 10) : null, everyDays: null, lastedDays: null, perWeek: null, sinceLast: null };
+  if (!buys.length) return out;
+  out.sinceLast = Math.max(0, Math.round((nowMs - buys[buys.length - 1].at) / DAY));
+  const gaps = [];
+  for (let i = 1; i < buys.length; i++) if (buys[i].at - buys[i - 1].at >= DAY / 2) gaps.push(buys[i].at - buys[i - 1].at);
+  if (gaps.length) out.everyDays = Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length / DAY);
+  const lasted = [];
+  for (let i = 0; i < buys.length; i++) {
+    const end = ev.find((e) => e.t === 'out' && e.at > buys[i].at && (!buys[i + 1] || e.at <= buys[i + 1].at));
+    if (end && end.at - buys[i].at >= DAY / 2) lasted.push(end.at - buys[i].at);
+  }
+  if (lasted.length) out.lastedDays = Math.round(lasted.slice(-5).reduce((a, b) => a + b, 0) / Math.min(5, lasted.length) / DAY);
+  // Unidades por semana: lo comprado (sin la última compra, que aún se usa) en el tiempo transcurrido.
+  if (buys.length >= 2) {
+    const span = (buys[buys.length - 1].at - buys[0].at) / DAY;
+    const units = buys.slice(0, -1).reduce((a, b) => a + b.qty, 0) * packOf(item);
+    if (span >= 3) out.perWeek = Math.round((units / span) * 7 * 10) / 10;
+  }
+  return out;
+}
+
+// Lotes: varias unidades del mismo producto con distinta fecha de vencimiento.
+// meta.lots = [{ id, date: 'AAAA-MM-DD', qty }]; expires_on guarda la fecha más próxima.
+export function lotsOf(item) {
+  const list = item && item.meta && Array.isArray(item.meta.lots) ? item.meta.lots : [];
+  const lots = list.filter((l) => l && l.date).map((l) => ({ id: l.id || l.date, date: String(l.date).slice(0, 10), qty: Number(l.qty) > 0 ? Number(l.qty) : 1 }));
+  if (!lots.length && item && item.expires_on) lots.push({ id: 'principal', date: String(item.expires_on).slice(0, 10), qty: hasNumber(item.quantity) && Number(item.quantity) > 0 ? Number(item.quantity) : 1 });
+  return lots.sort((a, b) => a.date.localeCompare(b.date));
+}
+export function lotsPatch(item, lots) {
+  const clean = lots.filter((l) => l.date && l.qty > 0).sort((a, b) => a.date.localeCompare(b.date));
+  return { meta: { ...(item.meta || {}), lots: clean }, expires_on: clean.length ? clean[0].date : null };
+}
+export function addLot(item, date, qty = 1) {
+  const lots = lotsOf(item);
+  const same = lots.find((l) => l.date === date);
+  if (same) same.qty += Number(qty) || 1;
+  else lots.push({ id: date + '-' + Math.random().toString(36).slice(2, 6), date, qty: Number(qty) || 1 });
+  return lotsPatch(item, lots);
+}
+export function removeLot(item, id) {
+  return lotsPatch(item, lotsOf(item).filter((l) => l.id !== id));
+}
+// Al usar unidades se descuentan primero las que vencen antes.
+export function useFromLots(item, units) {
+  let left = Number(units) || 0;
+  const lots = lotsOf(item).map((l) => ({ ...l }));
+  for (const l of lots) { if (left <= 0) break; const take = Math.min(l.qty, left); l.qty -= take; left -= take; }
+  return lotsPatch(item, lots);
+}
+export function lotStatus(date, now = new Date()) {
+  const d = daysUntil(date, now);
+  if (d === null) return { kind: '', label: '' };
+  if (d < 0) return { kind: 'vencido', label: d === -1 ? 'venció ayer' : `venció hace ${-d} días` };
+  if (d === 0) return { kind: 'hoy', label: 'vence hoy' };
+  if (d <= 3) return { kind: 'pronto', label: d === 1 ? 'vence mañana' : `vence en ${d} días` };
+  if (d <= 7) return { kind: 'semana', label: `vence en ${d} días` };
+  return { kind: 'ok', label: `vence en ${d} días` };
 }

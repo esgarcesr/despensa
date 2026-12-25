@@ -95,7 +95,7 @@ let store;
 async function start() {
   applyTheme(ui.theme);
   if (SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY) {
-    const { createSupabaseStore } = await import('./store-supabase.js');
+    const { createSupabaseStore } = await import('./store-supabase.js?v=7b');
     store = createSupabaseStore(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
   } else {
     store = createLocalStore();
@@ -297,6 +297,7 @@ function onScanResult(raw) {
 
 async function onStoreChange(info = {}) {
   if (info.authChanged) {
+    mineList = null;
     await store.reload?.().catch(showError);
   }
   if (info.fromOther) notifyOther(info);
@@ -732,6 +733,7 @@ function renderSettings(s) {
         <button type="button" data-action="open-base">Elegir de lo que compro</button>
         <button type="button" data-action="open-catalog">Más productos de Jumbo</button>
         <button type="button" data-action="find-photos">Buscar fotos para los que no tienen</button>
+        <label class="button">Cargar archivo de mi lista<input type="file" accept="application/json,.json" data-input="mine-file" hidden></label>
       </div>
       <p class="hint">"Lo que compro" sale de tus boletas. Datos e imágenes: Jumbo.cl y Tottus.cl.</p>
     </section>
@@ -1048,15 +1050,32 @@ async function loadVariants(it, c) {
 
 // ---------- Lo que compras (de las boletas) ----------
 let mineList = null;
+// Primero la lista privada del hogar (Supabase); si no hay, un mine.json junto a la app (modo local).
 async function loadMine() {
-  if (mineList) return mineList;
+  const hid = (store.getState().household || {}).id || '';
+  if (mineList && mineList.hid === hid) return mineList;
+  mineList = null;
+  const keep = (list) => { list.hid = hid; return (mineList = list); };
+  try {
+    const priv = store.privateList ? await store.privateList() : null;
+    if (Array.isArray(priv)) return keep(priv);
+  } catch { /* sin lista privada */ }
   try {
     const r = await fetch('mine.json');
-    mineList = r.ok ? await r.json() : [];
+    return keep(r.ok ? await r.json() : []);
   } catch {
-    mineList = [];
+    return keep([]);
   }
-  return mineList;
+}
+
+// Cargar un archivo de lista ("Lo que compras") y guardarlo en el hogar.
+async function importMineFile(file) {
+  const list = JSON.parse(await file.text());
+  if (!Array.isArray(list) || !list.every((p) => p && p.name)) throw new Error('El archivo no es una lista de productos.');
+  if (store.savePrivateList) await store.savePrivateList(list);
+  mineList = null;
+  toast(`Lista de ${list.length} productos guardada${store.savePrivateList ? ' en tu hogar' : ''}`);
+  openBase();
 }
 
 async function openBase() {
@@ -1956,6 +1975,11 @@ document.addEventListener('change', async (e) => {
     setListRules({ predictDays: Number(el.value) });
     localStorage.setItem(PREDICT_KEY, String(listRules.predictDays));
     render();
+  }
+  if (el.dataset.input === 'mine-file' && el.files[0]) {
+    const file = el.files[0];
+    el.value = '';
+    return act(() => importMineFile(file));
   }
   if (el.dataset.input === 'photo-search' && el.files[0]) {
     const file = el.files[0];

@@ -194,6 +194,17 @@ export function createSupabaseStore(url, publishableKey) {
       data.prices = data.prices.filter((p) => !keys.has(p.item_id + '|' + p.chain)).concat(saved);
       emit({});
     },
+    // Lista privada "Lo que compras" del hogar (depósito listas/<hogar>/mine.json).
+    async privateList() {
+      if (!data.household) return null;
+      const { data: blob, error } = await sb.storage.from('listas').download(hid() + '/mine.json');
+      if (error || !blob) return null;
+      try { return JSON.parse(await blob.text()); } catch { return null; }
+    },
+    async savePrivateList(list) {
+      const body = new Blob([JSON.stringify(list)], { type: 'application/json' });
+      check(await sb.storage.from('listas').upload(hid() + '/mine.json', body, { upsert: true, contentType: 'application/json' }));
+    },
     async exportData() {
       const { household, items, stores, prices } = data;
       return JSON.stringify({ household, items, stores, prices }, null, 2);

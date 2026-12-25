@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Despensa</title>
-  <meta name="theme-color" content="#2f6f4f">
+  <meta name="theme-color" content="#14866d">
+  <script>document.documentElement.dataset.theme = localStorage.getItem('despensa-tema') || 'light';</script>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Despensa">
@@ -16,8 +17,13 @@
 </head>
 <body>
   <header class="topbar">
-    <h1 id="title">Despensa</h1>
-    <span id="sync" class="sync" aria-live="polite"></span>
+    <div class="top-row">
+      <h1 id="title">Despensa</h1>
+      <span id="sync" class="sync" aria-live="polite"></span>
+    </div>
+    <div class="topsearch">
+      <input id="topsearch" type="search" data-input="search" placeholder="Buscar en mis productos" autocomplete="off" aria-label="Buscar en mis productos" hidden>
+    </div>
   </header>
 
   <main id="view" tabindex="-1"></main>

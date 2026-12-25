@@ -60,19 +60,66 @@ const hasNumber = (v) => v !== null && v !== undefined && v !== '' && !Number.is
 // Prioridad: "ya" (comprar ya), "pronto" o "ok" (suficiente).
 // Regla de stock mínimo tomada de Grocy: por cantidad si se lleva cantidad, o por nivel.
 // Bajo el mínimo = comprar ya; justo en el mínimo = pronto.
+// Importancia (meta.importance): lo esencial avisa antes; lo opcional, solo cuando se acaba.
+export const IMPORTANCE = [
+  { value: 'esencial', label: 'Esencial', hint: 'Avisa con un nivel de anticipación' },
+  { value: 'normal', label: 'Normal', hint: 'Avisa en el nivel mínimo' },
+  { value: 'opcional', label: 'Opcional', hint: 'Avisa solo cuando se acaba' },
+];
+export function importanceOf(item) {
+  const v = item && item.meta && item.meta.importance;
+  return IMPORTANCE.some((x) => x.value === v) ? v : 'normal';
+}
+// Nivel desde el que el producto pasa a "Pronto", según su importancia.
+export function alertLevel(item) {
+  const base = hasNumber(item.min_level) ? Number(item.min_level) : 1;
+  const imp = importanceOf(item);
+  if (imp === 'esencial') return Math.min(2, base + 1);
+  if (imp === 'opcional') return Math.max(0, base - 1);
+  return base;
+}
+
 export function priority(item) {
   if (Number(item.level) === 0) return 'ya';
+  const imp = importanceOf(item);
   if (hasNumber(item.quantity) && hasNumber(item.min_quantity)) {
     const q = Number(item.quantity);
     const min = Number(item.min_quantity);
-    if (q <= 0 || q < min) return 'ya';
-    if (q === min) return 'pronto';
+    if (q <= 0) return 'ya';
+    if (imp === 'opcional') return q < min ? 'pronto' : 'ok';
+    if (q < min) return 'ya';
+    if (q === min || (imp === 'esencial' && q <= min * 1.5)) return 'pronto';
     return 'ok';
   }
-  const minLevel = hasNumber(item.min_level) ? Number(item.min_level) : 1;
+  const minLevel = alertLevel(item);
   if (Number(item.level) < minLevel) return 'ya';
   if (Number(item.level) === minLevel) return 'pronto';
   return 'ok';
+}
+
+// Cuándo cambiaría de alerta (Suficiente → Pronto → Comprar ya), proyectando el consumo
+// de forma lineal entre la última compra y la fecha estimada en que se acaba.
+export function nextAlertChange(item, now = new Date()) {
+  const cur = priority(item);
+  if (cur === 'ya') return null;
+  const pr = predictRunOut(item, now);
+  if (!pr) return null;
+  const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
+  const out = Date.parse(pr.date + 'T12:00:00');
+  const interval = pr.everyDays * DAY;
+  const tracksQty = hasNumber(item.quantity) && hasNumber(item.min_quantity);
+  let target;
+  let at;
+  if (cur === 'ok' && !tracksQty) {
+    target = 'pronto';
+    at = out - interval * (alertLevel(item) / 3);
+  } else {
+    target = 'ya';
+    const lvl = alertLevel(item);
+    at = tracksQty || lvl <= 1 ? out : out - interval * ((lvl - 1) / 3);
+  }
+  const days = Math.max(0, Math.round((at - nowMs) / DAY));
+  return { to: target, date: new Date(at).toISOString().slice(0, 10), days };
 }
 
 // Paso automático de la despensa a la lista (idea de KitchenPal): todo lo que no está "ok",
@@ -475,7 +522,7 @@ const WEIGHT_ONLY = /^\s*\d+[.,]\d+\s*(?:kg|k)\s*[xX*]/i;
 
 // Convierte el texto de una boleta en productos con su cantidad. Las líneas dudosas igual se muestran
 // en la revisión, donde la persona corrige antes de agregar.
-export function parseReceiptText(text) {
+export function parseReceiptLoose(text) {
   const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const out = [];
   let pending = null; // nombre sin precio que espera su línea de cantidad o precio
@@ -526,6 +573,69 @@ export function parseReceiptText(text) {
     pending = raw; // puede ser el nombre de un producto con su precio en la línea siguiente
   }
   return out.map(({ name, qty, price }) => ({ name, qty, price: price || null }));
+}
+
+// Boletas con código de barras (Jumbo, Santa Isabel, Tottus, Lider): cada producto trae su código,
+// que permite encontrar el producto real con su foto. Si la boleta no trae códigos, se usa la lectura libre.
+// Formatos vistos en boletas reales:
+//   Jumbo / Santa Isabel:  "3 X $7.790"  y debajo  "7808749501146 PECHUGA DS PO 700 23.370"
+//   Tottus:                "7790895001239 Agua Vitamin"  y debajo  "12 X 1170 C/U 14040"
+//   Lider:                 "7801930007120"  y debajo  "2x2.000 SALCHICHA NA $ 4.000"
+const CODE_LINE = /^(\d{8,14})\s+(.*?[a-záéíóúñ].*?)\s+\$?\s*(-?\d{1,3}(?:\.\d{3})+|-?\d{1,7})\s*$/i;
+const CODE_NAME = /^(\d{8,14})\s+(.*?[a-záéíóúñ].*)$/i;
+const CODE_ALONE = /^(\d{8,14})$/;
+const QTY_LINE = /^(\d{1,3}(?:[.,]\d{1,3})?)\s*[xX]\s*\$?\s*(\d{1,3}(?:\.\d{3})+|\d{1,7})(?:\s*C\/U?)?(?:\s+(.*?))?(?:\s+\$?\s*(\d{1,3}(?:\.\d{3})+|\d{1,7}))?\s*$/i;
+const DISCOUNT_LINE = /\b(tmp oferta|descuento|dcto|oferta|ahorro|desc\.)\b|-\s*\d/i;
+const toInt = (t) => (t == null ? null : Number(String(t).replace(/[.\s$]/g, '')) || null);
+function niceName(n) {
+  const t = String(n || '').replace(/\s+/g, ' ').replace(/[\s$.,:*-]+$/, '').trim().toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+export function parseReceiptText(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const coded = lines.filter((l) => CODE_LINE.test(l) || CODE_NAME.test(l) || CODE_ALONE.test(l)).length;
+  if (coded < 2) return parseReceiptLoose(text);
+  const isCode = (l) => l && (CODE_LINE.test(l) || CODE_NAME.test(l) || CODE_ALONE.test(l));
+  const out = [];
+  let pendingQty = null;
+  let pendingCode = null;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\d{14,}$/.test(l) || /^20\d{12}/.test(l)) continue; // folio o timbre
+    if (pendingCode) {
+      const m = l.match(/^(\d{1,3}(?:[.,]\d{1,3})?)\s*x\s*(\d{1,3}(?:\.\d{3})+|\d{1,7})\s+(.*?[a-záéíóúñ].*?)\s+\$?\s*(\d{1,3}(?:\.\d{3})+|\d{1,7})$/i);
+      if (m) {
+        out.push({ code: pendingCode, name: niceName(m[3]), qty: Number(m[1].replace(',', '.')), price: toInt(m[2]) });
+        pendingCode = null;
+        continue;
+      }
+      pendingCode = null;
+    }
+    const q = l.match(QTY_LINE);
+    if (q && !isCode(l)) {
+      const qty = Number(q[1].replace(',', '.'));
+      const unit = toInt(q[2]);
+      const after = /c\/u?/i.test(l) || !isCode(lines[i + 1]);
+      if (after && out.length && !out[out.length - 1].qtySet) {
+        Object.assign(out[out.length - 1], { qty, price: unit, qtySet: true });
+      } else pendingQty = { qty, price: unit };
+      continue;
+    }
+    if (CODE_ALONE.test(l)) { pendingCode = l; continue; }
+    const m = l.match(CODE_LINE) || l.match(CODE_NAME);
+    if (m) {
+      const total = m[3] !== undefined ? toInt(m[3]) : null;
+      const item = { code: m[1], name: niceName(m[2]), qty: 1, price: total };
+      if (pendingQty) { Object.assign(item, pendingQty, { qtySet: true }); pendingQty = null; }
+      if ((item.name.match(/[a-záéíóúñ]/gi) || []).length >= 2) out.push(item);
+      continue;
+    }
+    if (DISCOUNT_LINE.test(l)) continue;
+  }
+  return out.map(({ code, name, qty, price }) => {
+    const weighed = qty > 0 && qty < 1 || !Number.isInteger(qty);
+    return { code, name, qty: weighed ? 1 : Math.max(1, Math.min(99, qty || 1)), price: weighed && price ? Math.round(price * qty) : price || null, weighed };
+  });
 }
 
 // Sección y pasillo de la app a partir de las categorías de Jumbo.
@@ -761,4 +871,56 @@ export function catalogByBarcode(catalog, code) {
   const c = normalizeBarcode(code);
   if (!c) return null;
   return (catalog || []).find((p) => p.gtin && normalizeBarcode(p.gtin) === c) || null;
+}
+
+// ---------- Presentación del producto ----------
+// Formato (tamaño o peso) para mostrar bajo el nombre: el guardado o el que trae el nombre.
+const FMT_RE = /(\d+(?:[.,]\d+)?\s?(?:x\s?\d+(?:[.,]\d+)?\s?)?(?:kg|g|gr|grs|mg|ml|cc|l|lt|lts|un|und|unid|unidades|m|mts|rollos|hojas)\.?)(?=\s|$|,)/i;
+export function formatOf(item) {
+  const m = item && item.meta;
+  if (m && m.fmt) return String(m.fmt);
+  const x = String((item && item.name) || '').match(FMT_RE);
+  return x ? x[1].replace(/\s+/g, ' ') : '';
+}
+// Nombre sin el formato, para no repetirlo en la línea de abajo.
+export function shortName(item) {
+  const n = String((item && item.name) || '');
+  const f = formatOf(item);
+  if (!f) return n;
+  const i = n.toLowerCase().lastIndexOf(f.toLowerCase());
+  const cut = i > 0 ? (n.slice(0, i) + n.slice(i + f.length)).replace(/\s{2,}/g, ' ').trim() : n;
+  return cut || n;
+}
+// "x12" si se lleva la cantidad; si no, el nivel (Lleno, Medio, Poco, Agotado).
+export function qtyLabel(item) {
+  if (hasNumber(item.quantity)) return 'x' + Number(item.quantity) + (item.unit && !/^un/i.test(item.unit) ? ' ' + item.unit : '');
+  const l = LEVELS.find((x) => x.value === Number(item.level));
+  return l ? l.label : '';
+}
+// Fotos del producto: la galería guardada o la foto principal.
+export function imagesOf(item) {
+  const list = (item && item.meta && Array.isArray(item.meta.images) ? item.meta.images : []).filter(Boolean);
+  return [...new Set([item && item.image_url].concat(list).filter(Boolean))];
+}
+// Producto de "Lo que compras" (mine.json) a producto de la despensa.
+export function itemFromMine(p, overrides = {}) {
+  const meta = { images: p.imgs || [], fmt: p.fmt || '', brand: p.brand || '' };
+  if (p.src === 'Tottus' && p.ref) meta.links = { Tottus: { id: p.ref.slice(7), url: p.url, name: p.name } };
+  else if (p.src === 'Jumbo' && p.url) meta.links = { Jumbo: { url: p.url } };
+  const section = p.section || guessSection(p.name);
+  return {
+    name: p.name,
+    section,
+    category: p.category || guessCategory(section),
+    emoji: guessEmoji(p.name, section),
+    level: 3,
+    min_level: 1,
+    manual_list: false,
+    image_url: p.img || null,
+    product_ref: p.ref || null,
+    barcode: p.ean && !/^2\d{12}$/.test(p.ean) ? p.ean : null,
+    note: p.url || null,
+    meta,
+    ...overrides,
+  };
 }

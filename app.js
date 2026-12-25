@@ -10,6 +10,7 @@ import {
   normalizeBarcode, catalogByBarcode,
   storeSearchUrl, tottusProduct, itemFromTottus, linkOf, withLink, detectReceiptChain, listReason, setListRules, listRules,
   suggestions, splitBasket,
+  IMPORTANCE, importanceOf, nextAlertChange, formatOf, shortName, qtyLabel, imagesOf, itemFromMine,
 } from './logic.js';
 
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.23.0/umd/index.min.js';
@@ -83,6 +84,8 @@ const ui = {
   showOk: false,
   minDiscount: Number(localStorage.getItem('despensa-min-descuento') || 0),
   pendingEmail: '',
+  view: localStorage.getItem('despensa-vista') || 'list',
+  theme: localStorage.getItem('despensa-tema') || 'light',
 };
 
 let store;
@@ -90,6 +93,7 @@ let store;
 // ---------- Arranque ----------
 
 async function start() {
+  applyTheme(ui.theme);
   if (SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY) {
     const { createSupabaseStore } = await import('./store-supabase.js');
     store = createSupabaseStore(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -162,33 +166,133 @@ async function addFromLink(text) {
   if (p.chain) toast(`Producto de ${p.chain}: revisa el nombre y anota el precio. Foto y precio solos llegan desde Jumbo y Tottus.`);
 }
 
-async function searchStores(words) {
-  $('#sync').textContent = 'Buscando en Jumbo y Tottus…';
-  const [j, t] = await Promise.allSettled([jumboSearch(words, 16), tottusSearch(words, 16)]);
-  $('#sync').textContent = '';
-  const res = j.status === 'fulfilled' ? j.value : [];
-  const tot = t.status === 'fulfilled' ? t.value : [];
-  ui.searchResults = res;
-  ui.tottusResults = tot;
-  const row = (p, i, storeName) => `<div class="result-row">
-      ${p.img ? `<button type="button" class="thumb" data-action="zoom" data-src="${esc(storeName === 'jumbo' ? imageAt(p.img, 750) : p.img)}"><img src="${esc(storeName === 'jumbo' ? imageAt(p.img, 250) : p.img)}" alt="" loading="lazy"></button>` : ''}
-      <div class="info"><div class="name wrap">${esc(p.name)}</div><div class="meta">${formatCLP(p.price)}${p.list > p.price ? ` <s>${formatCLP(p.list)}</s>` : ''}</div></div>
-      <button type="button" class="primary" data-action="pick-result" data-store="${storeName}" data-index="${i}">Agregar</button>
-    </div>`;
-  const others = ['Santa Isabel', 'Lider', 'Mercado Libre', 'PedidosYa Market'];
+// ---------- Botón ＋: formas de agregar ----------
+
+function openAddMenu() {
+  const opt = (action, ico, title, sub, cls = '') => `<button type="button" class="add-opt ${cls}" data-action="${action}">
+      <span class="ico">${ico}</span><b>${title}</b><small>${sub}</small></button>`;
+  const file = (input, ico, title, sub, accept, capture = '') => `<label class="add-opt">
+      <span class="ico">${ico}</span><b>${title}</b><small>${sub}</small>
+      <input type="file" accept="${accept}" ${capture} data-input="${input}" hidden></label>`;
   editor.innerHTML = `<form method="dialog" data-form="none">
-    <h2>“${esc(words)}”</h2>
-    <h3>Jumbo</h3>
-    ${j.status === 'rejected' ? '<p class="hint">Jumbo no respondió ahora.</p>' : res.length ? res.map((p, i) => row(p, i, 'jumbo')).join('') : '<p class="empty">Jumbo no encontró productos con esas palabras.</p>'}
-    <h3>Tottus</h3>
-    ${t.status === 'rejected' ? '<p class="hint">Tottus no respondió ahora.</p>' : tot.length ? tot.map((p, i) => row(p, i, 'tottus')).join('') : '<p class="empty">Tottus no encontró productos con esas palabras.</p>'}
-    <h3>Otras tiendas</h3>
-    <p class="hint">Estas tiendas no dejan que la app lea sus productos. Ábrelas, copia el enlace del producto y pégalo en la app.</p>
-    <div class="chips">${others.map((c) => `<a class="chip" href="${esc(storeSearchUrl(c, words))}" target="_blank" rel="noopener">${esc(c)}</a>`).join('')}</div>
-    <p class="hint">Datos e imágenes: Jumbo.cl y Tottus.cl</p>
-    <div class="row actions"><button type="button" data-action="close-editor">Cerrar</button></div>
+    <h2>Agregar producto</h2>
+    <div class="add-menu">
+      ${opt('add-search', '🔎', 'Buscar en supermercados', 'Lo que ya compras, Jumbo y Tottus a la vez')}
+      ${opt('scan', '▥', 'Código de barras', 'Apunta la cámara al envase')}
+      ${opt('scan-qr', '◳', 'Código QR', 'De un envase o de un enlace de tienda')}
+      ${file('photo-search', '📷', 'Foto del producto', 'Lee el código o el nombre y lo busca', 'image/*', 'capture="environment"')}
+      ${opt('open-base', '🧺', 'Lo que compras', 'Tus productos de las boletas, con foto')}
+      ${file('receipt', '🧾', 'Boleta o pedido', 'Foto o PDF: suma todo lo comprado', 'image/*,application/pdf')}
+      ${opt('add-manual', '✏️', 'Escribir a mano', 'Solo si lo demás no lo encuentra', 'last')}
+    </div>
   </form>`;
-  editor.showModal();
+  if (!editor.open) editor.showModal();
+}
+
+function openStoreSearch(prefill = '') {
+  editor.innerHTML = `<form method="dialog" data-form="store-search">
+    <h2>Buscar en supermercados</h2>
+    <div class="addbar">
+      <input name="q" autocomplete="off" enterkeyhint="search" placeholder="Producto o enlace de la tienda" value="${esc(prefill)}" required>
+      <button class="primary">Buscar</button>
+    </div>
+    <p class="hint">Busca en lo que ya compras, en Jumbo y en Tottus. Para Lider, Santa Isabel, Unimarc, PedidosYa Market y Mercado Libre hay enlaces directos.</p>
+    <div data-results></div>
+  </form>`;
+  if (!editor.open) editor.showModal();
+  const input = editor.querySelector('[name="q"]');
+  if (prefill) searchStores(prefill); else setTimeout(() => input.focus(), 50);
+}
+
+// Búsqueda universal: lo que ya compra, el catálogo, Jumbo y Tottus en vivo, y enlaces a las demás.
+async function searchStores(words) {
+  if (/https?:\/\//.test(words)) return addFromLink(words.trim());
+  if (!editor.querySelector('[data-results]')) openStoreSearch(words);
+  const box = editor.querySelector('[data-results]');
+  box.innerHTML = '<div class="progress"><i style="width:35%"></i></div><p class="hint">Buscando en Jumbo y Tottus…</p>';
+  const [mine, cat] = await Promise.all([loadMine(), loadCatalog()]);
+  const q = tokens(words);
+  const local = (list) => list.map((p) => ({ p, n: q.filter((t) => tokens(p.name + ' ' + (p.brand || '')).some((w) => w.startsWith(t))).length }))
+    .filter((x) => x.n === q.length && q.length).map((x) => x.p);
+  const fromMine = local(mine).slice(0, 6);
+  const [j, t] = await Promise.allSettled([jumboSearch(words, 16), tottusSearch(words, 16)]);
+  if (!editor.open || !editor.querySelector('[data-results]')) return;
+  const jumbo = j.status === 'fulfilled' ? j.value : [];
+  const tot = t.status === 'fulfilled' ? t.value : [];
+  const fromCat = jumbo.length ? [] : local(cat).slice(0, 8);
+  ui.results = { mine: fromMine, jumbo, tottus: tot, cat: fromCat };
+  const row = (p, i, kind, img) => `<div class="result-row">
+      ${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : '<span class="emoji small">🛒</span>'}
+      <div class="info"><div class="name wrap">${esc(p.name)}</div><div class="meta">${[p.brand, p.fmt || p.format].filter(Boolean).map(esc).join(' · ')}${p.price ? ` · ${formatCLP(p.price)}` : ''}${p.list > p.price ? ` <s>${formatCLP(p.list)}</s>` : ''}</div></div>
+      <button type="button" class="primary" data-action="pick-result" data-kind="${kind}" data-index="${i}" aria-label="Agregar ${esc(p.name)}">＋</button>
+    </div>`;
+  const others = ['Lider', 'Santa Isabel', 'Unimarc', 'PedidosYa Market', 'Mercado Libre'];
+  box.innerHTML = `
+    ${fromMine.length ? `<h3>Lo que ya compras</h3>${fromMine.map((p, i) => row(p, i, 'mine', p.img)).join('')}` : ''}
+    <h3>Jumbo</h3>
+    ${j.status === 'rejected' ? '<p class="hint">Jumbo no respondió ahora.</p>' : jumbo.length ? jumbo.map((p, i) => row(p, i, 'jumbo', p.img && imageAt(p.img, 250))).join('') : '<p class="empty">Jumbo no encontró productos con esas palabras.</p>'}
+    ${fromCat.length ? `<h3>Lista base</h3>${fromCat.map((p, i) => row(p, i, 'cat', p.img && imageAt(p.img, 250))).join('')}` : ''}
+    <h3>Tottus</h3>
+    ${t.status === 'rejected' ? '<p class="hint">Tottus no respondió ahora.</p>' : tot.length ? tot.map((p, i) => row(p, i, 'tottus', p.img)).join('') : '<p class="empty">Tottus no encontró productos con esas palabras.</p>'}
+    <h3>Otras tiendas</h3>
+    <div class="chips wrap">${others.map((c) => `<a class="chip" href="${esc(storeSearchUrl(c, words))}" target="_blank" rel="noopener">${esc(c)} ↗</a>`).join('')}</div>
+    <p class="hint">En esas tiendas copia el enlace del producto y pégalo arriba. Datos e imágenes: Jumbo.cl y Tottus.cl.</p>`;
+}
+
+// Agregar con un toque: queda como "Lleno" y se abre su ficha para ajustar.
+async function addDirect(item, prices = []) {
+  const s = store.getState();
+  const dup = s.items.find((x) => (item.product_ref && x.product_ref === item.product_ref) || (item.barcode && x.barcode === item.barcode));
+  if (dup) { toast(`${dup.name} ya está en tu despensa`); return openDetail(dup.id); }
+  await store.addItem(item);
+  const created = store.getState().items.filter((x) => x.name === item.name).pop();
+  const chains = activeChains(s);
+  const rows = prices.filter((p) => p.price && chains.includes(p.chain)).map((p) => ({ item_id: created.id, chain: p.chain, price: p.price, regular_price: p.list > p.price ? p.list : null, source: p.chain.toLowerCase() }));
+  if (created && rows.length) await store.setPrices(rows);
+  toast(`${item.name} agregado`);
+  if (created) openDetail(created.id);
+}
+
+function pickResult(kind, i) {
+  const r = ui.results || {};
+  const p = (r[kind] || [])[i];
+  if (!p) return undefined;
+  if (kind === 'mine') return act(() => addDirect(itemFromMine(p), [{ chain: p.src, price: p.price, list: p.list }]));
+  if (kind === 'tottus') return act(() => addDirect({ ...itemFromTottus(p), meta: { ...itemFromTottus(p).meta, images: p.imgs || [p.img].filter(Boolean), fmt: p.format || '' } }, [{ chain: 'Tottus', price: p.price, list: p.list }]));
+  return act(() => addDirect(itemFromJumbo(p), [{ chain: 'Jumbo', price: p.price, list: p.list }]));
+}
+
+// ---------- Foto del producto ----------
+async function photoSearch(file) {
+  $('#sync').textContent = 'Leyendo la foto…';
+  try {
+    if ('BarcodeDetector' in window) {
+      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code'] });
+      const bmp = await createImageBitmap(file);
+      const codes = await det.detect(bmp).catch(() => []);
+      if (codes.length) { $('#sync').textContent = ''; return onScanResult(codes[0].rawValue); }
+    }
+    const text = await ocrImage(file);
+    $('#sync').textContent = '';
+    const digits = (text.match(/\b\d{8,14}\b/) || [])[0];
+    if (digits && normalizeBarcode(digits)) return onBarcode(digits);
+    const words = tokens(text).filter((w) => w.length >= 4 && !/^\d+$/.test(w));
+    const pick = [...new Set(words)].sort((a, b) => b.length - a.length).slice(0, 3).join(' ');
+    if (!pick) { toast('No pude leer el envase. Prueba con más luz o busca por nombre.'); return openStoreSearch(''); }
+    toast(`Leí: ${pick}`);
+    return openStoreSearch(pick);
+  } catch (e) {
+    $('#sync').textContent = '';
+    showError(e);
+  }
+}
+
+// Código QR o de barras: enlace de tienda, código de producto o texto para buscar.
+function onScanResult(raw) {
+  const v = String(raw || '').trim();
+  if (/^https?:\/\//i.test(v)) return addFromLink(v);
+  if (normalizeBarcode(v)) return onBarcode(v);
+  return openStoreSearch(v);
 }
 
 async function onStoreChange(info = {}) {
@@ -253,7 +357,9 @@ function render() {
   if (!s.household) return renderSetup();
   $('#title').textContent = s.household.name;
   tabs.hidden = false;
-  fab.hidden = !(ui.tab === 'despensa' || ui.tab === 'inicio');
+  fab.hidden = ui.tab === 'ajustes';
+  const ts = $('#topsearch');
+  if (ts) { ts.hidden = false; if (ts.value !== ui.search) ts.value = ui.search; }
   tabs.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
   const renderers = { inicio: renderHome, despensa: renderPantry, lista: renderList, ofertas: renderOffers, ajustes: renderSettings };
   view.innerHTML = renderers[ui.tab](s);
@@ -294,7 +400,7 @@ function renderSetup() {
       <form data-form="create">
         <input name="name" placeholder="Nombre del hogar (ej. Casa)" required>
         <input name="display" placeholder="Tu nombre" required>
-        <label class="check"><input type="checkbox" name="sample" checked> Partir con productos de ejemplo</label>
+        <label class="check"><input type="checkbox" name="sample" checked> Partir eligiendo lo que compro habitualmente</label>
         <button class="primary">Crear</button>
       </form>
     </section>
@@ -310,12 +416,6 @@ function renderSetup() {
     </section>` : ''}`;
 }
 
-const SAMPLE = [
-  ['Leche', 'Refrigerador', 2], ['Huevos', 'Refrigerador', 1], ['Pan', 'Despensa', 0],
-  ['Arroz', 'Despensa', 3], ['Fideos', 'Despensa', 2], ['Aceite', 'Despensa', 1],
-  ['Café', 'Despensa', 3], ['Papel higiénico', 'Baño', 1], ['Detergente', 'Aseo', 2],
-  ['Lavaloza', 'Aseo', 0], ['Plátanos', 'Frutas y verduras', 2],
-];
 
 // ---------- Filas de productos ----------
 
@@ -366,47 +466,139 @@ function openZoom(src) {
   zoomDlg.showModal();
 }
 
+// ---------- Productos: lista y cuadrícula ----------
+
+const VIEW_KEY = 'despensa-vista';
+const VIEWS = [['list', '☰', 'Lista'], ['g1', '▢', 'Una por fila'], ['g2', '▦', 'Dos por fila'], ['g3', '▩', 'Tres por fila']];
+
+function viewSwitch() {
+  return `<div class="views" role="group" aria-label="Vista">${VIEWS.map(([v, icon, label]) =>
+    `<button type="button" class="${ui.view === v ? 'on' : ''}" data-action="view" data-view="${v}" aria-label="${label}" title="${label}" aria-pressed="${ui.view === v}">${icon}</button>`).join('')}</div>`;
+}
+
+function picHtml(it, size = 250) {
+  const img = it.image_url;
+  return img ? `<img src="${esc(imageAt(img, size))}" alt="" loading="lazy">` : esc(it.emoji || guessEmoji(it.name, it.section));
+}
+
+// Nota corta a la derecha: vencimiento, cambio de alerta próximo u oferta.
+function noteFor(it, s) {
+  const ex = expiryStatus(it);
+  if (ex) return `<span class="badge ${ex.kind === 'semana' ? 'pronto' : 'ya'}">${esc(ex.label)}</span>`;
+  const nx = nextAlertChange(it);
+  if (nx && nx.days <= 3) {
+    const when = nx.days === 0 ? 'hoy' : nx.days === 1 ? 'mañana' : `en ${nx.days} d`;
+    return `<span class="badge ${nx.to}">${nx.to === 'ya' ? 'Se acaba' : 'Pronto'} ${when}</span>`;
+  }
+  const best = s && bestPrice(s.prices, it.id, activeChains(s));
+  if (best && isOffer(best)) return `<span class="badge offer">-${discountPct(best)}%</span>`;
+  return '';
+}
+
+function subtitle(it) {
+  return formatOf(it) || (it.meta && it.meta.brand) || it.category || it.section || '';
+}
+
+// La cantidad es un botón: un toque baja un nivel (o resta uno), sin abrir la ficha.
+function qtyButton(it, p) {
+  return `<button type="button" class="qtag ${p === 'ok' ? '' : p}" data-action="step-down" data-id="${esc(it.id)}" aria-label="${esc(it.name)}: ${esc(qtyLabel(it))}. Tocar para bajar">${esc(qtyLabel(it))}</button>`;
+}
+
+function prodRow(it, s) {
+  const p = priority(it);
+  return `<div class="prod prio-${p}" role="button" tabindex="0" data-action="detail" data-id="${esc(it.id)}">
+    <span class="pic">${picHtml(it, 250)}</span>
+    <span class="pname">${esc(shortName(it))}</span>
+    <span class="pqty">${qtyButton(it, p)}</span>
+    <span class="pfmt">${importanceOf(it) === 'esencial' ? '★ ' : ''}${esc(subtitle(it))}</span>
+    <span class="pnote">${noteFor(it, s)}</span>
+  </div>`;
+}
+
+function tile(it) {
+  const p = priority(it);
+  return `<div class="tile prio-${p}" role="button" tabindex="0" data-action="detail" data-id="${esc(it.id)}">
+    <span class="tpic">${picHtml(it, ui.view === 'g1' ? 750 : 500)}<i class="tdot"></i></span>
+    <span class="tinfo">
+      <span class="tname">${esc(shortName(it))}</span>
+      <span class="tqty">${qtyButton(it, p)}</span>
+      <span class="tfmt">${importanceOf(it) === 'esencial' ? '★ ' : ''}${esc(subtitle(it))}</span>
+    </span>
+  </div>`;
+}
+
+// Las secciones largas se desplazan por dentro, para no perder de vista las demás.
+function productView(list, s) {
+  const long = list.length > (ui.view === 'g1' ? 3 : ui.view === 'list' ? 7 : 6);
+  const inner = ui.view === 'list'
+    ? `<div class="items">${list.map((it) => prodRow(it, s)).join('')}</div>`
+    : `<div class="grid cols-${ui.view.slice(1)}">${list.map((it) => tile(it)).join('')}</div>`;
+  return long ? `<div class="scroll">${inner}</div>` : inner;
+}
+
 // ---------- Inicio ----------
 
 function renderHome(s) {
   const g = groupByPriority(s.items);
   const offers = offersForList(s.items, s.prices, activeChains(s), ui.minDiscount).slice(0, 3);
-  const block = (title, list, cls) => `<section class="block ${cls}">
-      <h2>${title} <span class="count">${list.length}</span></h2>
-      ${list.length ? list.map((it) => itemRow(it, s, { showSection: true })).join('') : '<p class="empty">Nada aquí.</p>'}
-    </section>`;
   const sum = weeklySummary(s.items, s.prices, activeChains(s));
   const recipes = matchRecipes(s.items);
   const ready = recipes.filter((r) => r.ready).length;
+  const changing = g.ok.concat(g.pronto).map((it) => ({ it, nx: nextAlertChange(it) })).filter((x) => x.nx && x.nx.days <= 3)
+    .sort((a, b) => a.nx.days - b.nx.days);
+  const block = (title, list, cls, extra = '') => `<section class="block ${cls}" id="blk-${cls}">
+      <h2>${title} <span class="count">${list.length}</span>${extra}</h2>
+      ${list.length ? productView(list, s) : '<p class="empty">Nada aquí.</p>'}
+    </section>`;
+  if (!s.items.length) {
+    return `<section class="card center">
+      <h2>Tu despensa está vacía</h2>
+      <p class="hint">Parte con los productos que compras habitualmente: salen de tus boletas, con foto y formato.</p>
+      <button type="button" class="primary" data-action="open-base">Elegir lo que compro</button>
+      <p class="hint">O toca ＋ para buscar en los supermercados.</p>
+    </section>`;
+  }
   return `
+    <div class="stats">
+      <button type="button" class="stat ya" data-action="goto" data-target="blk-ya"><b>${g.ya.length}</b><span>Comprar ya</span></button>
+      <button type="button" class="stat pronto" data-action="goto" data-target="blk-pronto"><b>${g.pronto.length}</b><span>Pronto</span></button>
+      <button type="button" class="stat ok" data-action="goto" data-target="blk-ok"><b>${g.ok.length}</b><span>Suficiente</span></button>
+    </div>
+    ${s.items.filter((it) => !it.image_url).length > 3 ? `<section class="card row">
+      <span class="hint" style="flex:1">${s.items.filter((it) => !it.image_url).length} productos sin foto.</span>
+      <button type="button" data-action="find-photos">Buscar fotos</button>
+    </section>` : ''}
+    ${changing.length ? `<section class="card">
+      <h2>Cambian de alerta en los próximos días</h2>
+      ${changing.slice(0, 5).map(({ it, nx }) => `<div class="offer-line" data-action="detail" data-id="${esc(it.id)}"><span>${esc(shortName(it))}</span><span class="meta">${nx.to === 'ya' ? 'a Comprar ya' : 'a Pronto'} ${nx.days === 0 ? 'hoy' : nx.days === 1 ? 'mañana' : `en ${nx.days} días`}</span></div>`).join('')}
+      <p class="hint">Calculado con cada cuánto lo compras. Lo esencial avisa antes.</p>
+    </section>` : ''}
+    ${offers.length ? `<section class="card offers-strip">
+      <h2>🏷️ Ofertas de lo que te falta</h2>
+      ${offers.map((o) => `<div class="offer-line" data-action="detail" data-id="${esc(o.item.id)}"><span>${esc(shortName(o.item))}</span><span>${formatCLP(o.price.price)} en ${esc(o.price.chain)} <span class="badge offer">-${o.pct}%</span></span></div>`).join('')}
+    </section>` : ''}
+    ${block('Comprar ya', g.ya, 'ya')}
+    ${block('Pronto', g.pronto, 'pronto')}
+    <section class="block ok" id="blk-ok">
+      <h2><button type="button" class="link" data-action="toggle-ok">Suficiente <span class="count">${g.ok.length}</span> ${ui.showOk ? '▲' : '▼'}</button></h2>
+      ${ui.showOk ? productView(g.ok, s) : ''}
+    </section>
     <section class="card week">
       <h2>Esta semana</h2>
       <p class="meta">${sum.bought.length} compras · ${sum.ranOut.length} agotados${sum.priced ? ` · gasto estimado ${formatCLP(sum.spend)}` : ''}</p>
-      <div class="row">
-        <button data-action="open-summary">Ver resumen semanal</button>
-        <button data-action="open-recipes">🍳 Recetas${ready ? ` (${ready} listas)` : ''}</button>
+      <div class="row two">
+        <button type="button" data-action="open-summary">Resumen semanal</button>
+        <button type="button" data-action="open-recipes">🍳 Recetas${ready ? ` (${ready})` : ''}</button>
       </div>
-    </section>
-    ${sum.expiring.length ? `<section class="block ya"><h2>Vence pronto <span class="count">${sum.expiring.length}</span></h2>${sum.expiring.map((x) => itemRow(x.item, s, { showSection: true })).join('')}</section>` : ''}
-    ${sum.soon.length ? `<section class="block pronto"><h2>Se acabaría esta semana <span class="count">${sum.soon.length}</span></h2>${sum.soon.map((x) => itemRow(x.item, s, { showSection: true })).join('')}</section>` : ''}
-    ${offers.length ? `<section class="card offers-strip">
-      <h2>🏷️ Ofertas de lo que te falta</h2>
-      ${offers.map((o) => `<div class="offer-line"><span>${esc(o.item.emoji || guessEmoji(o.item.name, o.item.section))} ${esc(o.item.name)}</span><span>${formatCLP(o.price.price)} en ${esc(o.price.chain)} <span class="badge offer">-${o.pct}%</span></span></div>`).join('')}
-    </section>` : ''}
-    ${!s.items.length ? '<p class="empty big">Aún no hay productos. Toca ＋ para agregar el primero.</p>' : ''}
-    ${block('Comprar ya', g.ya, 'ya')}
-    ${block('Pronto', g.pronto, 'pronto')}
-    <section class="block ok">
-      <h2><button class="link" data-action="toggle-ok">Suficiente <span class="count">${g.ok.length}</span> ${ui.showOk ? '▲' : '▼'}</button></h2>
-      ${ui.showOk ? g.ok.map((it) => itemRow(it, s, { showSection: true })).join('') : ''}
     </section>`;
 }
 
 // ---------- Despensa ----------
 
 function renderPantry(s) {
-  const q = ui.search.trim().toLowerCase();
-  const items = s.items.filter((it) => (!q || it.name.toLowerCase().includes(q)) && (!ui.section || it.section === ui.section));
+  const q = tokens(ui.search);
+  const match = (it) => !q.length || q.every((t) => tokens(it.name + ' ' + ((it.meta && it.meta.brand) || '')).some((w) => w.startsWith(t)));
+  const items = s.items.filter((it) => match(it) && (!ui.section || it.section === ui.section));
   const used = SECTIONS.filter((sec) => s.items.some((it) => it.section === sec.name)).concat(
     [...new Set(s.items.map((it) => it.section))].filter((n) => !SECTIONS.some((x) => x.name === n)).map((name) => ({ name, emoji: '📦' })),
   );
@@ -414,21 +606,16 @@ function renderPantry(s) {
     .map((sec) => ({ sec, list: items.filter((it) => it.section === sec.name).sort(byName) }))
     .filter((g) => g.list.length);
   return `
-    <form class="addbar" data-form="link">
-      <input name="url" autocomplete="off" placeholder="Buscar en Jumbo o pegar un enlace" required>
-      <button>Buscar</button>
-    </form>
-    <div class="row two">
-      <button data-action="scan">📷 Escanear código</button>
-      <label class="button receipt-btn">📄 Subir boleta<input type="file" accept="image/*,application/pdf" data-input="receipt" hidden></label>
+    ${ui.search ? `<p class="hint row">Tus productos con “${esc(ui.search)}”: ${items.length} <button type="button" class="chip" data-action="clear-search">Limpiar</button></p>` : ''}
+    <div class="toolbar">
+      <div class="chips">
+        <button type="button" class="chip${ui.section === '' ? ' on' : ''}" data-action="section" data-section="">Todo</button>
+        ${used.map((sec) => `<button type="button" class="chip${ui.section === sec.name ? ' on' : ''}" data-action="section" data-section="${esc(sec.name)}">${sec.emoji} ${esc(sec.name)}</button>`).join('')}
+      </div>
+      ${viewSwitch()}
     </div>
-    <div class="searchbar"><input type="search" data-input="search" placeholder="Buscar producto" value="${esc(ui.search)}"></div>
-    <div class="chips">
-      <button class="chip${ui.section === '' ? ' on' : ''}" data-action="section" data-section="">Todo</button>
-      ${used.map((sec) => `<button class="chip${ui.section === sec.name ? ' on' : ''}" data-action="section" data-section="${esc(sec.name)}">${sec.emoji} ${esc(sec.name)}</button>`).join('')}
-    </div>
-    ${groups.map((g) => `<section class="block"><h2>${g.sec.emoji} ${esc(g.sec.name)} <span class="count">${g.list.length}</span></h2>${g.list.map((it) => itemRow(it, s)).join('')}</section>`).join('')
-      || '<p class="empty big">No hay productos que coincidan.</p>'}`;
+    ${groups.map((g) => `<section class="block"><h2>${g.sec.emoji} ${esc(g.sec.name)} <span class="count">${g.list.length}</span></h2>${productView(g.list, s)}</section>`).join('')
+      || (s.items.length ? `<div class="empty big"><p>No tienes productos que coincidan.</p>${ui.search ? `<button type="button" class="primary" data-action="search-stores" data-q="${esc(ui.search)}">Buscar “${esc(ui.search)}” en supermercados</button>` : ''}</div>` : '<p class="empty big">Aún no hay productos. Toca ＋ para agregar.</p>')}`;
 }
 
 // ---------- Lista de compras ----------
@@ -534,10 +721,19 @@ function renderSettings(s) {
       <ul class="members">${s.members.map((m) => `<li>${esc(m.display_name || 'Sin nombre')}${s.me && m.user_id === s.me.id ? ' (tú)' : ''}</li>`).join('')}</ul>
     </section>
     <section class="card">
-      <h2>Lista base</h2>
-      <p class="hint">300 productos de Jumbo con foto, descripción y tabla nutricional. Eliges cuáles agregar.</p>
-      <button data-action="open-base">Elegir productos de la lista base</button>
-      <p class="hint">Datos e imágenes de productos: Jumbo.cl y Tottus.cl.</p>
+      <h2>Apariencia</h2>
+      <div class="seg" role="group" aria-label="Tema">${[['light', 'Claro'], ['dark', 'Oscuro'], ['auto', 'Según el sistema']].map(([v, l]) => `<button type="button" class="${ui.theme === v ? 'on' : ''}" data-action="theme" data-value="${v}">${l}</button>`).join('')}</div>
+      <h3>Vista de los productos</h3>
+      ${viewSwitch()}
+    </section>
+    <section class="card">
+      <h2>Productos</h2>
+      <div class="stack">
+        <button type="button" data-action="open-base">Elegir de lo que compro</button>
+        <button type="button" data-action="open-catalog">Más productos de Jumbo</button>
+        <button type="button" data-action="find-photos">Buscar fotos para los que no tienen</button>
+      </div>
+      <p class="hint">"Lo que compro" sale de tus boletas. Datos e imágenes: Jumbo.cl y Tottus.cl.</p>
     </section>
     <section class="card">
       <h2>Mis supermercados</h2>
@@ -575,7 +771,7 @@ function renderSettings(s) {
       <p>${shared ? 'Conectado como ' + esc(s.me && s.me.name) : 'Modo local, sin cuenta.'}</p>
       ${shared ? '<button data-action="sign-out">Salir</button>' : ''}
     </section>
-    <p class="hint center">Despensa v6</p>`;
+    <p class="hint center">Despensa v7</p>`;
 }
 
 // ---------- Editor de producto ----------
@@ -612,6 +808,7 @@ function openEditor(id, prefill = {}) {
       <label>Nivel <select name="level">${LEVELS.map((l) => `<option value="${l.value}"${Number(it ? it.level : 3) === l.value ? ' selected' : ''}>${l.label}</option>`).join('')}</select></label>
       <label>Avisar desde <select name="min_level">${LEVELS.slice(0, 3).map((l) => `<option value="${l.value}"${Number(it ? it.min_level ?? 1 : 1) === l.value ? ' selected' : ''}>${l.label}</option>`).join('')}</select></label>
     </div>
+    <label>Importancia <select name="importance">${IMPORTANCE.map((x) => `<option value="${x.value}"${(meta.importance || 'normal') === x.value ? ' selected' : ''}>${x.label}: ${x.hint.toLowerCase()}</option>`).join('')}</select></label>
     <details${it && it.quantity !== null && it.quantity !== undefined ? ' open' : ''}>
       <summary>Llevar cantidad exacta (opcional)</summary>
       <div class="row">
@@ -652,37 +849,111 @@ async function openDetail(id) {
   const chains = activeChains(s);
   const ps = pricesFor(s.prices, it.id).filter((p) => chains.includes(p.chain));
   const nutri = c && c.nutri;
+  const imgs = imagesOf(it).concat(c && c.imgs ? c.imgs : []).filter((v, i, a) => a.indexOf(v) === i);
+  const tracksQty = it.quantity !== null && it.quantity !== undefined && it.quantity !== '';
+  const imp = importanceOf(it);
+  const brand = (it.meta && it.meta.brand) || (c && c.brand) || '';
   editor.innerHTML = `<form method="dialog" data-form="none" class="detail">
-    ${it.image_url ? `<button type="button" class="detail-img" data-action="zoom" data-src="${esc(imageAt(it.image_url, 750))}"><img src="${esc(imageAt(it.image_url, 500))}" alt="Foto de ${esc(it.name)}"></button>` : `<div class="detail-emoji">${esc(it.emoji || guessEmoji(it.name, it.section))}</div>`}
-    <h2>${esc(it.name)}</h2>
-    <p class="meta">${esc(it.section)} · ${esc(it.category || guessCategory(it.section))}${c && c.brand ? ' · ' + esc(c.brand) : ''}</p>
-    ${levelButtons(it)}
-    ${c && c.desc ? `<h3>Descripción</h3><p>${esc(c.desc)}</p>` : ''}
-    ${nutri ? `<h3>Información nutricional</h3>
-      <table class="nutri"><thead><tr>${nutri.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
-      <tbody>${nutri.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
-    ${!c && it.product_ref ? '<p class="hint">La descripción y la tabla nutricional están disponibles para los 300 productos de la lista base.</p>' : ''}
-    ${!it.product_ref ? '<p class="hint">Este producto no está vinculado a Jumbo, así que no tiene foto ni ficha. Puedes buscarlo en Jumbo desde la pestaña Despensa.</p>' : ''}
-    ${detailStatus(it)}
+    <h2 hidden>${esc(it.name)}</h2>
+    ${imgs.length ? `<div class="gallery" data-gallery>${imgs.map((u) => `<img src="${esc(imageAt(u, 750))}" alt="Foto de ${esc(it.name)}" data-action="zoom" data-src="${esc(imageAt(u, 1000))}">`).join('')}</div>
+      ${imgs.length > 1 ? `<div class="dots">${imgs.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}`
+      : `<div class="gallery"><div class="gal-emoji">${esc(it.emoji || guessEmoji(it.name, it.section))}</div></div>`}
+    <h2>${esc(shortName(it))}</h2>
+    <p class="fmt">${[brand, formatOf(it), it.section].filter(Boolean).map(esc).join(' · ')}</p>
+    <h3>¿Cuánto queda?</h3>
+    ${tracksQty ? `<div class="stepper">
+        <button type="button" data-action="qty" data-id="${esc(it.id)}" data-delta="-1" aria-label="Uno menos">−</button>
+        <output>${esc(qtyLabel(it))}</output>
+        <button type="button" data-action="qty" data-id="${esc(it.id)}" data-delta="1" aria-label="Uno más">+</button>
+      </div>`
+      : `<div class="levels4" role="group" aria-label="Nivel">${LEVELS.map((l) => `<button type="button" class="l${l.value}${Number(it.level) === l.value ? ' on' : ''}" data-action="level" data-id="${esc(it.id)}" data-level="${l.value}" aria-pressed="${Number(it.level) === l.value}">${l.label}</button>`).join('')}</div>`}
+    <h3>Importancia</h3>
+    <div class="seg" role="group" aria-label="Importancia">${IMPORTANCE.map((x) => `<button type="button" class="${imp === x.value ? 'on' : ''}" data-action="importance" data-id="${esc(it.id)}" data-value="${x.value}">${x.label}</button>`).join('')}</div>
+    <p class="hint">${esc(IMPORTANCE.find((x) => x.value === imp).hint)}.</p>
+    ${forecastBlock(it)}
+    <div class="detail-actions">
+      <button type="button" class="primary" data-action="bought-detail" data-id="${esc(it.id)}">Lo compré</button>
+      <button type="button" data-action="${isOnList(it) ? 'unlist' : 'suggest-add'}" data-id="${esc(it.id)}">${isOnList(it) ? 'Quitar de la lista' : 'A la lista'}</button>
+    </div>
     ${ps.length ? `<h3>Precios</h3>${ps.map((p) => {
       const st = priceStats(p.history);
       return `<div class="total-line"><span>${esc(p.chain)}</span><span>${formatCLP(p.price)}${p.regular_price > p.price ? ` <s>${formatCLP(p.regular_price)}</s>` : ''}${isLowestSeen(p) ? ' <span class="badge offer">más bajo</span>' : ''}</span></div>
-        ${st && st.count > 1 ? `<div class="price-hist">${(p.history || []).slice(-8).map((h) => `<span title="${esc(String(h.at).slice(0, 10))}">${esc(String(h.at).slice(5, 10).split('-').reverse().join('/'))} ${formatCLP(h.price)}</span>`).join('')}</div>
-        <p class="hint">Desde ${esc(st.since.split('-').reverse().join('/'))}: mínimo ${formatCLP(st.min)}, promedio ${formatCLP(st.avg)}, máximo ${formatCLP(st.max)}.</p>` : ''}`;
+        ${st && st.count > 1 ? `<p class="hint">Desde ${esc(st.since.split('-').reverse().join('/'))}: mínimo ${formatCLP(st.min)}, promedio ${formatCLP(st.avg)}, máximo ${formatCLP(st.max)}.</p>` : ''}`;
     }).join('')}` : ''}
     ${storesBlock(it, s)}
     <div data-variants></div>
-    ${it.note ? `<p class="meta">${/^https?:\/\//.test(it.note) ? `<a href="${esc(it.note)}" target="_blank" rel="noopener">Ver en el supermercado</a>` : esc(it.note)}</p>` : ''}
-    ${c ? '<p class="hint">Datos e imágenes: Jumbo.cl</p>' : ''}
+    ${c && c.desc ? `<h3>Descripción</h3><p>${esc(c.desc)}</p>` : ''}
+    ${nutri ? `<h3>Información nutricional</h3>
+      <div class="table-wrap"><table class="nutri"><thead><tr>${nutri.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${nutri.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+    ${!nutri && it.barcode ? '<div data-off></div>' : ''}
+    ${imgs.length ? '<p class="hint">Fotos y datos: Jumbo.cl, Tottus.cl u Open Food Facts.</p>' : ''}
     <div class="row actions">
-      <button type="button" data-action="close-editor">Cerrar</button>
-      <button type="button" class="primary" data-action="edit-from-detail" data-id="${esc(it.id)}">Editar</button>
+      <button type="button" data-action="edit-from-detail" data-id="${esc(it.id)}">Editar datos</button>
     </div>
   </form>`;
   ui.detailId = id;
   if (!editor.open) editor.showModal();
+  wireGallery();
   loadVariants(it, c);
+  if (!nutri && it.barcode) loadOffFacts(it);
 }
+
+// Proyección: cuándo pasa a Pronto y a Comprar ya.
+function forecastBlock(it) {
+  const pr = predictRunOut(it);
+  const nx = nextAlertChange(it);
+  const p = priority(it);
+  const fmt = (d) => d.split('-').reverse().slice(0, 2).join('/');
+  const rows = [];
+  rows.push(`<div class="fc ${p}"><i></i><span>Ahora: ${p === 'ya' ? 'Comprar ya' : p === 'pronto' ? 'Pronto' : 'Suficiente'}</span><span></span></div>`);
+  if (nx) {
+    rows.push(`<div class="fc ${nx.to}"><i></i><span>Pasa a ${nx.to === 'ya' ? 'Comprar ya' : 'Pronto'}</span><span>${nx.days === 0 ? 'hoy' : `${fmt(nx.date)} · ${nx.days} d`}</span></div>`);
+    if (nx.to === 'pronto' && pr) rows.push(`<div class="fc ya"><i></i><span>Se acabaría</span><span>${fmt(pr.date)} · ${Math.max(0, pr.daysLeft)} d</span></div>`);
+  }
+  const buys = (it.history || []).filter((e) => e.t === 'buy');
+  const why = pr ? `Lo compras cada ~${pr.everyDays} días.` : buys.length ? 'Con una compra más podré estimar cuándo cambia de alerta.' : 'Marca "Lo compré" cada vez que lo compres y la app aprende cada cuánto se acaba.';
+  return `<h3>Alertas</h3><div class="forecast">${rows.join('')}</div><p class="hint">${why}</p>`;
+}
+
+function wireGallery() {
+  const g = editor.querySelector('[data-gallery]');
+  const dots = editor.querySelectorAll('.dots i');
+  if (!g || !dots.length) return;
+  g.addEventListener('scroll', () => {
+    const i = Math.round(g.scrollLeft / Math.max(1, g.clientWidth));
+    dots.forEach((d, k) => d.classList.toggle('on', k === i));
+  }, { passive: true });
+}
+
+// Ficha de Open Food Facts por código de barras (nutrición y fotos de quienes contribuyen).
+async function loadOffFacts(it) {
+  const box = editor.querySelector('[data-off]');
+  if (!box) return;
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(it.barcode)}.json?fields=nutriments,ingredients_text_es,image_front_url`);
+    const j = await r.json();
+    const n = j && j.product && j.product.nutriments;
+    if (!editor.open || ui.detailId !== it.id || !n || !Object.keys(n).length) return;
+    const row = (label, k, unit) => (n[k + '_100g'] !== undefined ? `<tr><td>${label}</td><td>${esc(Math.round(n[k + '_100g'] * 10) / 10)} ${unit}</td></tr>` : '');
+    box.innerHTML = `<h3>Información nutricional</h3><table class="nutri"><thead><tr><th></th><th>100 g</th></tr></thead><tbody>
+      ${row('Energía', 'energy-kcal', 'kcal')}${row('Proteínas', 'proteins', 'g')}${row('Grasas', 'fat', 'g')}${row('Grasas saturadas', 'saturated-fat', 'g')}${row('Carbohidratos', 'carbohydrates', 'g')}${row('Azúcares', 'sugars', 'g')}${row('Fibra', 'fiber', 'g')}${row('Sodio', 'sodium', 'g')}
+    </tbody></table>${j.product.ingredients_text_es ? `<p class="hint">${esc(j.product.ingredients_text_es)}</p>` : ''}<p class="hint">Datos: Open Food Facts.</p>`;
+  } catch { /* sin datos */ }
+}
+
+// ---------- Ventanas: X arriba a la izquierda en todas ----------
+function addSheetHead() {
+  const form = editor.querySelector('form');
+  if (!form || form.querySelector(':scope > .sheet-head')) return;
+  const h = form.querySelector('h2');
+  const head = document.createElement('div');
+  head.className = 'sheet-head';
+  head.innerHTML = `<button type="button" class="sheet-x" data-action="close-editor" aria-label="Cerrar">✕</button><div class="sheet-title">${h && !form.classList.contains('detail') ? esc(h.textContent) : ''}</div><span></span>`;
+  if (h && !form.classList.contains('detail')) h.remove();
+  form.prepend(head);
+}
+new MutationObserver(addSheetHead).observe(editor, { childList: true });
 
 // Precio y enlace del producto en cada tienda. Jumbo y Tottus se leen solos; las demás se abren para buscar.
 function storesBlock(it, s) {
@@ -775,25 +1046,108 @@ async function loadVariants(it, c) {
     </div>`).join('')}<p class="hint">"Cambiar" reemplaza este producto por ese formato; "＋" lo agrega aparte.</p>` : '';
 }
 
+// ---------- Lo que compras (de las boletas) ----------
+let mineList = null;
+async function loadMine() {
+  if (mineList) return mineList;
+  try {
+    const r = await fetch('mine.json');
+    mineList = r.ok ? await r.json() : [];
+  } catch {
+    mineList = [];
+  }
+  return mineList;
+}
+
 async function openBase() {
   const s = store.getState();
-  const cat = await loadCatalog();
-  if (cat.length) return openCatalogBase(s, cat);
-  const missing = missingBaseProducts(s.items);
-  if (!missing.length) return toast('Ya tienes todos los productos de la lista base.');
-  const sections = [...new Set(missing.map(([, sec]) => sec))];
-  editor.innerHTML = `<form method="dialog" data-form="base">
-    <h2>Lista base</h2>
-    <p class="hint">Desmarca lo que no usas. Quedan como "Lleno"; después baja el nivel de lo que tengas poco.</p>
-    ${sections.map((sec) => `<fieldset><legend>${esc(sec)}</legend><div class="base-grid">
-      ${missing.filter(([, x]) => x === sec).map(([name]) => `<label class="check"><input type="checkbox" name="base" value="${esc(name)}" checked> ${esc(guessEmoji(name, sec))} ${esc(name)}</label>`).join('')}
-    </div></fieldset>`).join('')}
+  const mine = await loadMine();
+  if (!mine.length) return openCatalogBase(s, await loadCatalog());
+  const have = new Set(s.items.map((it) => it.product_ref).filter(Boolean));
+  const haveCode = new Set(s.items.map((it) => it.barcode).filter(Boolean));
+  const avail = mine.filter((p) => !(p.ref && have.has(p.ref)) && !haveCode.has(p.ean));
+  if (!avail.length) { toast('Ya tienes todo lo que sueles comprar.'); return openCatalogBase(s, await loadCatalog()); }
+  ui.mineAvail = avail;
+  const sections = [...new Set(avail.map((p) => p.section))];
+  const picked = avail.filter((p) => p.pick).length;
+  editor.innerHTML = `<form method="dialog" data-form="mine-base" class="base">
+    <h2>Lo que compras</h2>
+    <p class="hint">Salen de tus boletas de Jumbo, Santa Isabel y Tottus, ordenados por cuántas veces los compraste. Dejé marcados los que compras seguido o hace poco.</p>
+    <input type="search" data-input="base-search" placeholder="Buscar en tus productos">
+    <div class="chips">
+      <button type="button" class="chip on" data-action="base-sec" data-section="">Todo</button>
+      ${sections.map((sec) => `<button type="button" class="chip" data-action="base-sec" data-section="${esc(sec)}">${esc(sec)}</button>`).join('')}
+    </div>
+    <div class="row"><button type="button" class="chip" data-action="base-all" data-on="1">Marcar visibles</button><button type="button" class="chip" data-action="base-all" data-on="0">Desmarcar visibles</button></div>
+    <div class="base-list">
+      ${avail.map((p, i) => `<div class="base-row" data-section="${esc(p.section)}" data-text="${esc(tokens(p.name + ' ' + (p.brand || '')).join(' '))}">
+        <label class="base-pick"><input type="checkbox" name="base" value="${i}"${p.pick ? ' checked' : ''}>
+        ${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : '<span class="emoji small">🛒</span>'}
+        <span><span class="name wrap">${esc(p.name)}</span><span class="meta">${[p.brand, p.fmt, p.src].filter(Boolean).map(esc).join(' · ')}${p.ok ? '' : ' · <i>parecido</i>'}</span></span></label>
+      </div>`).join('')}
+    </div>
+    <p class="hint">"Parecido" quiere decir que lo encontré por el nombre y no por el código de barras: revisa que sea tu marca. Datos e imágenes: Jumbo.cl y Tottus.cl.</p>
     <div class="row actions">
-      <button type="button" data-action="close-editor">Cancelar</button>
-      <button class="primary">Agregar seleccionados</button>
+      <button type="button" data-action="open-catalog">Más productos</button>
+      <button class="primary" data-base-count>Agregar ${picked}</button>
     </div>
   </form>`;
-  editor.showModal();
+  ui.baseSection = '';
+  if (!editor.open) editor.showModal();
+}
+
+async function applyMineBase(form) {
+  const s = store.getState();
+  const idx = new FormData(form).getAll('base').map(Number);
+  const chosen = idx.map((i) => ui.mineAvail[i]).filter(Boolean);
+  editor.close();
+  if (!chosen.length) return;
+  await store.addItems(chosen.map((p) => itemFromMine(p)));
+  const now = store.getState().items;
+  const chains = activeChains(s);
+  const rows = [];
+  for (const p of chosen) {
+    const it = now.find((x) => (p.ref && x.product_ref === p.ref) || x.name === p.name);
+    if (it && p.price && chains.includes(p.src)) rows.push({ item_id: it.id, chain: p.src, price: p.price, regular_price: p.list > p.price ? p.list : null, source: 'boleta' });
+  }
+  if (rows.length) await store.setPrices(rows);
+  toast(`${chosen.length} productos agregados. Baja el nivel de lo que tengas poco.`);
+}
+
+// ---------- Fotos para productos que no tienen ----------
+async function findPhotos() {
+  const s = store.getState();
+  const todo = s.items.filter((it) => !it.image_url);
+  if (!todo.length) return toast('Todos tus productos ya tienen foto.');
+  const [mine, cat] = await Promise.all([loadMine(), loadCatalog()]);
+  let n = 0;
+  let found = 0;
+  for (const it of todo) {
+    $('#sync').textContent = `Buscando fotos ${++n}/${todo.length}…`;
+    let patch = null;
+    const byCode = it.barcode && (mine.find((p) => p.ean === it.barcode) || catalogByBarcode(cat, it.barcode));
+    const m = byCode ? { item: byCode } : bestMatch(it.name, mine, (p) => p.name, 0.75) || bestMatch(it.name, cat, (p) => p.name, 0.75);
+    if (m && m.item.ean) patch = { image_url: m.item.img, product_ref: it.product_ref || m.item.ref, meta: { ...(it.meta || {}), images: m.item.imgs || [m.item.img], fmt: (it.meta && it.meta.fmt) || m.item.fmt || '' } };
+    else if (m) patch = { image_url: imageAt(m.item.img, 250), product_ref: it.product_ref || refOf(m.item) };
+    else {
+      const res = await jumboSearch(tokens(it.name).slice(0, 4).join(' ') || it.name, 8).catch(() => []);
+      const j = bestMatch(it.name, res, (p) => p.name, 0.7);
+      if (j && j.item.img) patch = { image_url: imageAt(j.item.img, 250), product_ref: it.product_ref || refOf(j.item) };
+    }
+    if (patch && patch.image_url) { await update(it.id, patch); found++; }
+  }
+  $('#sync').textContent = '';
+  toast(`Fotos encontradas para ${found} de ${todo.length} productos.`);
+}
+
+// ---------- Tema ----------
+const THEME_KEY = 'despensa-tema';
+function applyTheme(t) {
+  ui.theme = ['light', 'dark', 'auto'].includes(t) ? t : 'light';
+  document.documentElement.dataset.theme = ui.theme;
+  localStorage.setItem(THEME_KEY, ui.theme);
+  const dark = ui.theme === 'dark' || (ui.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0f3d32' : '#14866d');
 }
 
 function openCatalogBase(s, cat) {
@@ -992,79 +1346,115 @@ async function readReceipt(file) {
   }
 }
 
-// Compara cada línea con la despensa y con la lista base, y muestra la revisión antes de agregar.
+// Cada línea se busca por su código de barras (despensa, tus compras, lista base, Open Food Facts)
+// y, si no aparece, por el nombre en Jumbo. La revisión muestra foto, nombre encontrado y qué tan seguro es.
+async function resolveLine(l, s, mine, cat) {
+  const code = l.code && !/^2\d{12}$/.test(l.code) ? normalizeBarcode(l.code) : null;
+  if (code) {
+    const p = s.items.find((x) => normalizeBarcode(x.barcode) === code);
+    if (p) return { kind: 'pantry', id: p.id, name: p.name, img: p.image_url, conf: 1, how: 'Ya en tu despensa' };
+    const m = mine.find((x) => x.ean === code);
+    if (m) return { kind: 'mine', p: m, name: m.name, img: m.img, conf: 1, how: 'Tus compras, por código' };
+    const c = catalogByBarcode(cat, code);
+    if (c) return { kind: 'jumbo', p: c, name: c.name, img: imageAt(c.img, 250), conf: 1, how: 'Lista base, por código' };
+  }
+  const byName = bestMatch(l.name, s.items, (x) => x.name, 0.7);
+  if (byName) return { kind: 'pantry', id: byName.item.id, name: byName.item.name, img: byName.item.image_url, conf: byName.score, how: 'Parecido en tu despensa' };
+  if (l.code && /^2\d{12}$/.test(l.code)) {
+    const m = mine.find((x) => x.ean === l.code);
+    if (m) return { kind: 'mine', p: m, name: m.name, img: m.img, conf: 0.95, how: 'Tus compras, por código de la tienda' };
+  }
+  const mm = bestMatch(l.name, mine, (x) => x.name, 0.7);
+  if (mm) return { kind: 'mine', p: mm.item, name: mm.item.name, img: mm.item.img, conf: mm.score * 0.95, how: 'Parecido en tus compras' };
+  if (code) {
+    try {
+      const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,product_name_es,brands,quantity,image_front_url`);
+      const j = await r.json();
+      const pr = j && j.product;
+      const nm = pr && (pr.product_name_es || pr.product_name);
+      if (nm) return { kind: 'off', name: [nm, (pr.brands || '').split(',')[0], pr.quantity].filter(Boolean).join(' ').trim(), img: pr.image_front_url || null, code, conf: 0.85, how: 'Open Food Facts, por código' };
+    } catch { /* sin conexión */ }
+  }
+  const res = await jumboSearch(l.name, 10).catch(() => []);
+  const jm = bestMatch(l.name, res, (x) => x.name, 0.55);
+  if (jm) return { kind: 'jumbo', p: jm.item, name: jm.item.name, img: imageAt(jm.item.img, 250), conf: jm.score * 0.85, how: 'Parecido en Jumbo' };
+  return { kind: 'new', name: l.name, img: null, code, conf: 0.3, how: 'No lo encontré: revisa el nombre' };
+}
+
 async function importReceiptText(text) {
   const s = store.getState();
-  const cat = await loadCatalog();
-  const lines = parseReceiptText(text);
+  const [cat, mine] = await Promise.all([loadCatalog(), loadMine()]);
+  const lines = parseReceiptText(text).filter((l) => l.name && l.name.trim().length >= 3);
   ui.receiptChain = detectReceiptChain(text);
-  ui.receipt = lines.map((l) => {
-    const inPantry = bestMatch(l.name, s.items);
-    const inCatalog = inPantry ? null : bestMatch(l.name, cat);
-    return { ...l, pantryId: inPantry ? inPantry.item.id : null, catalogSlug: inCatalog ? inCatalog.item.slug : null };
-  });
+  editor.innerHTML = `<form method="dialog" data-form="none"><h2>Leyendo la boleta</h2>
+    <div class="progress"><i style="width:0%" data-prog></i></div><p class="hint" data-prog-text>${lines.length} productos encontrados. Buscando cada uno…</p></form>`;
+  if (!editor.open) editor.showModal();
+  const resolved = [];
+  for (let i = 0; i < lines.length; i++) {
+    resolved.push({ ...lines[i], m: await resolveLine(lines[i], s, mine, cat) });
+    const bar = editor.querySelector('[data-prog]');
+    if (!bar) return; // la persona cerró la ventana
+    bar.style.width = Math.round(((i + 1) / lines.length) * 100) + '%';
+    editor.querySelector('[data-prog-text]').textContent = `Buscando ${i + 1} de ${lines.length}…`;
+  }
+  ui.receipt = resolved;
+  const sure = resolved.filter((r) => r.m.conf >= 0.8).length;
   editor.innerHTML = `<form method="dialog" data-form="receipt">
     <h2>Productos de la boleta</h2>
-    ${lines.length ? `<p class="hint">Revisa nombres y cantidades. Lo comprado se suma a la despensa como "Lleno".</p>
+    ${resolved.length ? `<p class="hint">Encontré ${resolved.length} productos; ${sure} con seguridad. Los dudosos quedan sin marcar: revísalos y márcalos si están bien. Lo comprado se suma como "Lleno".</p>
     <label class="inline">Tienda <select name="chain"><option value="">No guardar precios</option>${CHAINS.map((c) => `<option${c === ui.receiptChain ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-    <p class="hint">Con la tienda elegida, el precio de cada producto queda guardado para comparar.</p>
-    ${ui.receipt.map((r, i) => {
-      const pantry = r.pantryId ? s.items.find((x) => x.id === r.pantryId) : null;
-      const cp = r.catalogSlug ? catalogBySlug(cat, r.catalogSlug) : null;
-      const img = pantry ? pantry.image_url : cp ? imageAt(cp.img, 250) : null;
-      const label = pantry ? `Ya en tu despensa: ${pantry.name}` : cp ? `Lista base: ${cp.name}` : 'Producto nuevo';
-      return `<div class="receipt-row">
-        <input type="checkbox" name="use:${i}" checked aria-label="Agregar">
-        ${img ? `<img src="${esc(img)}" alt="">` : '<span class="emoji small">🧾</span>'}
+    ${resolved.map((r, i) => `<div class="receipt-row${r.m.conf >= 0.6 ? '' : ' off'}">
+        <input type="checkbox" name="use:${i}"${r.m.conf >= 0.6 ? ' checked' : ''} aria-label="Agregar">
+        ${r.m.img ? `<img src="${esc(r.m.img)}" alt="">` : '<span class="emoji small">🧾</span>'}
         <div class="info">
-          <input name="name:${i}" value="${esc(r.name)}" aria-label="Nombre">
-          <div class="meta">${esc(label)}</div>
+          <input name="name:${i}" value="${esc(r.m.name)}" aria-label="Nombre">
+          <div class="meta">${esc(r.m.how)}${r.m.conf < 1 ? ` · ${Math.round(r.m.conf * 100)}%` : ''} · boleta: ${esc(r.name)}</div>
         </div>
         <input name="qty:${i}" type="number" min="1" step="1" value="${esc(r.qty)}" class="qty-in" aria-label="Cantidad">
         <input name="price:${i}" type="number" min="0" step="1" value="${esc(r.price || '')}" class="qty-in" placeholder="$" aria-label="Precio unitario">
-      </div>`;
-    }).join('')}` : '<p class="empty">No encontré productos en el archivo. Prueba con una foto más nítida y derecha, o con el PDF de la compra.</p>'}
+      </div>`).join('')}` : '<p class="empty">No encontré productos en el archivo. Prueba con el PDF de la compra o una foto más nítida y derecha.</p>'}
     <details><summary>Ver el texto leído</summary><pre class="raw">${esc(text)}</pre></details>
     <div class="row actions">
       <button type="button" data-action="close-editor">Cancelar</button>
-      ${lines.length ? '<button class="primary">Agregar a la despensa</button>' : ''}
+      ${resolved.length ? '<button class="primary">Agregar a la despensa</button>' : ''}
     </div>
   </form>`;
-  editor.showModal();
 }
 
 async function applyReceipt(form) {
   const s = store.getState();
-  const cat = await loadCatalog();
   const fd = new FormData(form);
-  const news = [];
   const chain = String(fd.get('chain') || '');
+  const news = [];
   const priced = [];
   let updated = 0;
   for (let i = 0; i < ui.receipt.length; i++) {
     if (fd.get('use:' + i) !== 'on') continue;
     const r = ui.receipt[i];
     const name = String(fd.get('name:' + i) || '').trim();
+    if (!name) continue;
     const qty = Math.max(1, Number(fd.get('qty:' + i)) || 1);
     const unit = Math.round(Number(fd.get('price:' + i)) || 0);
-    if (!name) continue;
-    let pantry = r.pantryId && name === r.name ? s.items.find((x) => x.id === r.pantryId) : null;
-    let cp = r.catalogSlug && name === r.name ? catalogBySlug(cat, r.catalogSlug) : null;
-    if (name !== r.name) {
-      const m = bestMatch(name, s.items);
-      pantry = m ? m.item : null;
-      if (!pantry) { const mc = bestMatch(name, cat); cp = mc ? mc.item : null; }
+    let m = r.m;
+    if (name !== m.name) {
+      const p = bestMatch(name, s.items, (x) => x.name, 0.7);
+      m = p ? { kind: 'pantry', id: p.item.id } : { kind: 'new', code: m.code };
     }
+    const pantry = m.kind === 'pantry' ? store.getState().items.find((x) => x.id === m.id) : null;
     if (pantry) {
       await update(pantry.id, boughtPatch(pantry, qty), qty);
       if (chain && unit) priced.push({ id: pantry.id, price: unit });
       updated++;
-    } else if (cp) {
-      news.push({ item: itemFromJumbo(cp), price: unit });
-    } else {
-      const section = guessSection(name);
-      news.push({ item: { name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 3, min_level: 1, manual_list: false }, price: unit });
+      continue;
     }
+    let item;
+    if (m.kind === 'mine') item = itemFromMine(m.p);
+    else if (m.kind === 'jumbo') item = itemFromJumbo(m.p);
+    else {
+      const section = guessSection(name);
+      item = { name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 3, min_level: 1, manual_list: false, image_url: m.img || null, barcode: m.code || null };
+    }
+    news.push({ item, price: unit });
   }
   if (news.length) {
     await store.addItems(news.map((n) => n.item));
@@ -1077,7 +1467,7 @@ async function applyReceipt(form) {
     }
   }
   if (chain && priced.length) await store.setPrices(priced.map((p) => ({ item_id: p.id, chain, price: p.price, regular_price: null, source: 'boleta' })));
-  toast(`Boleta: ${updated} actualizados y ${news.length} nuevos${priced.length ? `, ${priced.length} precios de ${chain} guardados` : ''}.`);
+  toast(`Boleta: ${updated} actualizados y ${news.length} nuevos${priced.length ? `, ${priced.length} precios de ${chain}` : ''}.`);
 }
 
 // ---------- Resumen semanal ----------
@@ -1148,20 +1538,19 @@ async function addMissing(names) {
 
 // ---------- Escáner de código de barras ----------
 let scanStop = null;
-async function openScanner() {
+async function openScanner(mode = 'bar') {
   editor.innerHTML = `<form method="dialog" data-form="none" class="scanner">
-    <h2>Escanear código de barras</h2>
+    <h2>${mode === 'qr' ? 'Escanear código QR' : 'Escanear código de barras'}</h2>
     <video playsinline muted></video>
-    <p class="hint" data-scan-msg>Apunta la cámara al código del envase.</p>
-    <form-row class="row"><input name="manual-code" inputmode="numeric" placeholder="o escribe el número"><button type="button" data-action="scan-manual">Buscar</button></form-row>
-    <div class="row actions"><button type="button" data-action="close-editor">Cerrar</button></div>
+    <p class="hint" data-scan-msg>${mode === 'qr' ? 'Apunta la cámara al código QR.' : 'Apunta la cámara al código del envase.'}</p>
+    <div class="addbar"><input name="manual-code" inputmode="numeric" placeholder="o escribe el número"><button type="button" data-action="scan-manual">Buscar</button></div>
   </form>`;
   editor.showModal();
   const video = editor.querySelector('video');
   const msg = editor.querySelector('[data-scan-msg]');
   try {
     if ('BarcodeDetector' in window) {
-      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'qr_code'] });
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
       video.srcObject = stream;
       await video.play();
@@ -1171,7 +1560,7 @@ async function openScanner() {
         if (!alive || !editor.open) return scanStop && scanStop();
         try {
           const codes = await det.detect(video);
-          if (codes.length) { scanStop(); return onBarcode(codes[0].rawValue); }
+          if (codes.length) { scanStop(); return onScanResult(codes[0].rawValue); }
         } catch { /* cuadro sin código */ }
         setTimeout(loop, 250);
       };
@@ -1181,7 +1570,7 @@ async function openScanner() {
       const reader = new window.ZXing.BrowserMultiFormatReader();
       scanStop = () => reader.reset();
       reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, video, (result) => {
-        if (result) { scanStop(); onBarcode(result.getText()); }
+        if (result) { scanStop(); onScanResult(result.getText()); }
       });
     }
   } catch (e) {
@@ -1209,8 +1598,10 @@ async function onBarcode(raw) {
     if (!editor.open) editor.showModal();
     return undefined;
   }
+  const mineP = (await loadMine()).find((p) => p.ean === code);
+  if (mineP) return act(() => addDirect(itemFromMine(mineP), [{ chain: mineP.src, price: mineP.price, list: mineP.list }]));
   const c = catalogByBarcode(cat, code);
-  if (c) return openEditor(null, { ...itemFromJumbo(c), barcode: code, price: c.price, list: c.list });
+  if (c) return act(() => addDirect({ ...itemFromJumbo(c), barcode: code }, [{ chain: 'Jumbo', price: c.price, list: c.list }]));
   // Open Food Facts: base de datos abierta de productos por código de barras.
   try {
     const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,image_front_small_url,categories`);
@@ -1218,7 +1609,7 @@ async function onBarcode(raw) {
     if (j && j.product && j.product.product_name) {
       const name = [j.product.product_name, (j.product.brands || '').split(',')[0]].filter(Boolean).join(' ').trim();
       const section = guessSection(name + ' ' + (j.product.categories || ''));
-      return openEditor(null, { name, section, barcode: code, image_url: j.product.image_front_small_url || null, note: 'Datos: Open Food Facts' });
+      return act(() => addDirect({ name, section, category: guessCategory(section), emoji: guessEmoji(name, section), level: 3, min_level: 1, manual_list: false, barcode: code, image_url: j.product.image_front_small_url || null, note: 'Datos: Open Food Facts' }));
     }
   } catch { /* sin conexión */ }
   toast('Código nuevo: escribe el nombre del producto');
@@ -1268,6 +1659,8 @@ async function saveItem(form) {
   try { meta = JSON.parse(fd.get('meta') || '{}') || {}; } catch { meta = {}; }
   const every = Math.round(Number(fd.get('every_days')) || 0);
   if (every > 0) meta.every_days = every; else delete meta.every_days;
+  const imp = fd.get('importance');
+  if (imp && imp !== 'normal') meta.importance = imp; else delete meta.importance;
   item.meta = meta;
   let id = form.dataset.id;
   if (id) {
@@ -1298,7 +1691,7 @@ document.addEventListener('click', async (e) => {
     view.focus();
     return;
   }
-  if (e.target.closest('#fab')) return openEditor(null);
+  if (e.target.closest('#fab')) return openAddMenu();
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const id = el.dataset.id;
@@ -1309,16 +1702,7 @@ document.addEventListener('click', async (e) => {
     case 'detail': return openDetail(id);
     case 'edit-from-detail': return openEditor(id);
     case 'zoom': return openZoom(el.dataset.src);
-    case 'pick-result': {
-      if (el.dataset.store === 'tottus') {
-        const t = ui.tottusResults && ui.tottusResults[Number(el.dataset.index)];
-        if (t) openEditor(null, { ...itemFromTottus(t), prices: { Tottus: { price: t.price, list: t.list } } });
-        return undefined;
-      }
-      const p = ui.searchResults && ui.searchResults[Number(el.dataset.index)];
-      if (p) openEditor(null, { ...itemFromJumbo(p), price: p.price, list: p.list });
-      return undefined;
-    }
+    case 'pick-result': return pickResult(el.dataset.kind, Number(el.dataset.index));
     case 'base-sec': {
       ui.baseSection = el.dataset.section;
       editor.querySelectorAll('[data-action="base-sec"]').forEach((b) => b.classList.toggle('on', b === el));
@@ -1329,8 +1713,34 @@ document.addEventListener('click', async (e) => {
     case 'share-summary': return shareSummary();
     case 'open-recipes': return openRecipes();
     case 'recipe-missing': return act(() => addMissing(el.dataset.names.split('|')));
-    case 'scan': return openScanner();
-    case 'scan-manual': return onBarcode(editor.querySelector('[name="manual-code"]').value);
+    case 'scan': return openScanner('bar');
+    case 'scan-qr': return openScanner('qr');
+    case 'add-search': return openStoreSearch('');
+    case 'add-manual': return openEditor(null);
+    case 'open-catalog': return openCatalogBase(s, await loadCatalog());
+    case 'find-photos': return act(() => findPhotos());
+    case 'theme': applyTheme(el.dataset.value); return render();
+    case 'view': ui.view = el.dataset.view; localStorage.setItem('despensa-vista', ui.view); return render();
+    case 'goto': { const t = document.getElementById(el.dataset.target); if (el.dataset.target === 'blk-ok' && !ui.showOk) { ui.showOk = true; render(); } (document.getElementById(el.dataset.target) || t)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return undefined; }
+    case 'clear-search': ui.search = ''; return render();
+    case 'search-stores': return openStoreSearch(el.dataset.q || '');
+    case 'step-down': {
+      const tracks = item.quantity !== null && item.quantity !== undefined && item.quantity !== '';
+      const patch = tracks ? { quantity: Math.max(0, Number(item.quantity) - 1) } : { level: Number(item.level) === 0 ? 3 : Number(item.level) - 1 };
+      if (tracks && patch.quantity === 0) patch.level = 0;
+      return act(async () => { await update(id, patch); const now = store.getState().items.find((x) => x.id === id); toast(`${shortName(now)}: ${qtyLabel(now)}`); });
+    }
+    case 'importance': return act(async () => { await update(id, { meta: { ...(item.meta || {}), importance: el.dataset.value } }); openDetail(id); });
+    case 'bought-detail': return act(async () => { const q = item.quantity !== null && item.quantity !== undefined && item.quantity !== '' ? 1 : null; await update(id, boughtPatch(item, q), 1); toast(`${item.name}: comprado`); openDetail(id); });
+    case 'unlist': return act(async () => { await update(id, { manual_list: false, level: Math.max(2, Number(item.level)) }); openDetail(id); });
+    case 'base-all': {
+      const on = el.dataset.on === '1';
+      editor.querySelectorAll('.base-row').forEach((r) => { if (!r.hidden) { const c = r.querySelector('input[name="base"]'); if (c) c.checked = on; } });
+      const b = editor.querySelector('[data-base-count]');
+      if (b) b.textContent = 'Agregar ' + editor.querySelectorAll('input[name="base"]:checked').length;
+      return undefined;
+    }
+    case 'scan-manual': return onScanResult(editor.querySelector('[name="manual-code"]').value);
     case 'scan-bought': return act(async () => { editor.close(); await update(id, boughtPatch(item, null), 1); toast(`${item.name}: marcado como comprado`); });
     case 'scan-detail': return openDetail(id);
     case 'back-detail': return openDetail(id);
@@ -1351,7 +1761,7 @@ document.addEventListener('click', async (e) => {
       if (!t || !item) return undefined;
       return act(async () => { await linkTottus(item, t); toast(`Vinculado con Tottus: ${formatCLP(t.price)}`); openDetail(id); });
     }
-    case 'suggest-add': return act(() => update(id, { manual_list: true }));
+    case 'suggest-add': return act(async () => { await update(id, { manual_list: true }); if (editor.open && editor.querySelector('.detail')) openDetail(id); });
     case 'bulk-tottus': return act(() => bulkTottus());
     case 'bulk-tottus-apply': return act(() => applyBulkTottus());
     case 'variant-switch':
@@ -1379,7 +1789,7 @@ document.addEventListener('click', async (e) => {
       const patch = { quantity: q };
       if (q === 0) patch.level = 0;
       else if (Number(item.level) === 0) patch.level = 3;
-      return act(() => update(id, patch));
+      return act(async () => { await update(id, patch); if (editor.open && editor.querySelector('.detail')) openDetail(id); });
     }
     case 'bought': {
       let qty = null;
@@ -1455,12 +1865,8 @@ document.addEventListener('submit', async (e) => {
     case 'create':
       return act(async () => {
         await store.createHousehold(fd.get('name').trim(), fd.get('display').trim());
-        if (fd.get('sample') === 'on') {
-          for (const [name, section, level] of SAMPLE) {
-            await store.addItem({ name, section, level, min_level: 1, category: guessCategory(section), emoji: guessEmoji(name, section), manual_list: false });
-          }
-        }
         render();
+        if (fd.get('sample') === 'on') openBase();
       });
     case 'join':
       return act(async () => { await store.joinHousehold(fd.get('code'), fd.get('display').trim()); render(); });
@@ -1499,6 +1905,8 @@ document.addEventListener('submit', async (e) => {
         }
       });
     }
+    case 'store-search': return searchStores(String(fd.get('q') || '').trim());
+    case 'mine-base': return act(() => applyMineBase(form));
     case 'receipt':
       editor.close();
       return act(() => applyReceipt(form));
@@ -1525,11 +1933,8 @@ document.addEventListener('input', (e) => {
   if (el.dataset.input === 'base-search') return filterBase();
   if (el.dataset.input === 'search') {
     ui.search = el.value;
-    const pos = el.selectionStart;
+    if (ui.search && ui.tab !== 'despensa') { ui.tab = 'despensa'; ui.section = ''; }
     render();
-    const again = view.querySelector('[data-input="search"]');
-    again.focus();
-    again.setSelectionRange(pos, pos);
   }
 });
 
@@ -1552,6 +1957,11 @@ document.addEventListener('change', async (e) => {
     localStorage.setItem(PREDICT_KEY, String(listRules.predictDays));
     render();
   }
+  if (el.dataset.input === 'photo-search' && el.files[0]) {
+    const file = el.files[0];
+    el.value = '';
+    return photoSearch(file);
+  }
   if (el.dataset.input === 'receipt' && el.files[0]) {
     const file = el.files[0];
     el.value = '';
@@ -1564,9 +1974,13 @@ document.addEventListener('change', async (e) => {
 });
 
 zoomDlg.addEventListener('click', () => zoomDlg.close());
+// Filas y tarjetas de producto: también se abren con Enter o espacio.
+document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"][data-action]')) { e.preventDefault(); e.target.click(); }
+});
 editor.addEventListener('close', () => { if (scanStop) { scanStop(); scanStop = null; } });
 
 // Para las pruebas automáticas: leer texto de boleta sin pasar por el lector de fotos.
-window.__despensa = { importReceiptText, loadCatalog, onBarcode };
+window.__despensa = { importReceiptText, loadCatalog, loadMine, onBarcode, openAddMenu, openDetail, searchStores };
 
 start();
